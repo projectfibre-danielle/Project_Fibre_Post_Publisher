@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <clipPath id="yarn-ball-clip">
+      <circle cx="30" cy="30" r="21" />
+    </clipPath>
+  </defs>
+
+  <!-- Trailing yarn tail -->
+  <path
+    d="M 44 45 C 50 51, 56 50, 58 45 C 60 40, 55 37, 52 40"
+    stroke="#2d1f3d"
+    stroke-width="4"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 44 45 C 50 51, 56 50, 58 45 C 60 40, 55 37, 52 40"
+    stroke="#e8b4c8"
+    stroke-width="1.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Main yarn sphere -->
+  <circle cx="30" cy="30" r="22" fill="#e8b4c8" stroke="#2d1f3d" stroke-width="3.5" />
+
+  <!-- Overlapping yarn strand wraps -->
+  <g clip-path="url(#yarn-ball-clip)" stroke-linecap="round">
+    <!-- Subtle highlight band -->
+    <path
+      d="M 11 19 Q 27 28 45 16"
+      stroke="#f7dbe6"
+      stroke-width="5"
+    />
+
+    <!-- Diagonal wrap set A -->
+    <path d="M 10 21 Q 28 31 48 18" stroke="#2d1f3d" stroke-width="3" />
+    <path d="M 8 30 Q 29 40 50 27" stroke="#2d1f3d" stroke-width="3" />
+    <path d="M 12 39 Q 30 48 48 37" stroke="#2d1f3d" stroke-width="3" />
+
+    <!-- Diagonal wrap set B (crossing over with blush spacing) -->
+    <path d="M 24 7 Q 13 26 21 53" stroke="#e8b4c8" stroke-width="6" />
+    <path d="M 24 7 Q 13 26 21 53" stroke="#2d1f3d" stroke-width="3" />
+
+    <path d="M 33 7 Q 22 27 30 53" stroke="#e8b4c8" stroke-width="6" />
+    <path d="M 33 7 Q 22 27 30 53" stroke="#2d1f3d" stroke-width="3" />
+
+    <path d="M 42 10 Q 32 29 39 51" stroke="#e8b4c8" stroke-width="6" />
+    <path d="M 42 10 Q 32 29 39 51" stroke="#2d1f3d" stroke-width="3" />
+  </g>
+
+  <!-- Crisp outer ring -->
+  <circle cx="30" cy="30" r="22" stroke="#2d1f3d" stroke-width="3.5" />
+</svg>

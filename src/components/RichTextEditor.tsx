@@ -6,6 +6,7 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ALargeSmall,
   Bold,
   Code2,
   Eraser,
@@ -68,6 +69,7 @@ const SANITIZE_ALLOWED_TAGS = new Set([
   'em',
   'i',
   'u',
+  'small',
   'ul',
   'ol',
   'li',
@@ -199,6 +201,279 @@ function clearColorFromRichSelection(root: HTMLElement): void {
   if (!changed) {
     document.execCommand('foreColor', false, '#18181B');
   }
+}
+
+function unwrapSmallElement(smallEl: HTMLElement): void {
+  const parent = smallEl.parentNode;
+  if (!parent) return;
+  while (smallEl.firstChild) {
+    parent.insertBefore(smallEl.firstChild, smallEl);
+  }
+  parent.removeChild(smallEl);
+}
+
+function unwrapAllSmallInside(container: ParentNode): void {
+  const nestedSmalls = Array.from(container.querySelectorAll('small'));
+  for (const el of nestedSmalls) {
+    unwrapSmallElement(el as HTMLElement);
+  }
+}
+
+function hasTextOutsideSmall(node: Node, insideSmall = false): boolean {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (insideSmall) return false;
+    return (node.textContent ?? '').replace(/\u200B/g, '').trim().length > 0;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  const nowSmall = insideSmall || el.tagName.toLowerCase() === 'small';
+  for (const child of Array.from(el.childNodes)) {
+    if (hasTextOutsideSmall(child, nowSmall)) return true;
+  }
+  return false;
+}
+
+function toggleSmallInRichSelection(root: HTMLElement): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return;
+
+  const startEl =
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement;
+  const endEl =
+    range.endContainer instanceof Element
+      ? range.endContainer
+      : range.endContainer.parentElement;
+  const startSmall = startEl?.closest('small');
+  const endSmall = endEl?.closest('small');
+  const enclosingSmall =
+    startSmall &&
+    endSmall &&
+    startSmall === endSmall &&
+    root.contains(startSmall)
+      ? (startSmall as HTMLElement)
+      : null;
+
+  if (range.collapsed) {
+    if (enclosingSmall) {
+      const parent = enclosingSmall.parentNode;
+      if (!parent) return;
+
+      const meaningfulText = (enclosingSmall.textContent ?? '').replace(
+        /\u200B/g,
+        ''
+      );
+      if (
+        meaningfulText.length === 0 &&
+        !enclosingSmall.querySelector('img, br')
+      ) {
+        const idx = Array.from(parent.childNodes).indexOf(enclosingSmall);
+        parent.removeChild(enclosingSmall);
+        const r = document.createRange();
+        r.setStart(parent, Math.max(0, idx));
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        return;
+      }
+
+      const afterRange = document.createRange();
+      afterRange.setStart(range.endContainer, range.endOffset);
+      afterRange.setEnd(enclosingSmall, enclosingSmall.childNodes.length);
+      const afterFrag = afterRange.extractContents();
+
+      const zwsp = document.createTextNode('\u200B');
+      const ref = enclosingSmall.nextSibling;
+      parent.insertBefore(zwsp, ref);
+
+      const hasAfterContent =
+        (afterFrag.textContent ?? '').replace(/\u200B/g, '').length > 0 ||
+        Boolean(afterFrag.querySelector('img, br'));
+      if (hasAfterContent) {
+        const afterSmall = document.createElement('small');
+        afterSmall.appendChild(afterFrag);
+        parent.insertBefore(afterSmall, zwsp.nextSibling);
+      }
+
+      const remainingText = (enclosingSmall.textContent ?? '').replace(
+        /\u200B/g,
+        ''
+      );
+      if (
+        remainingText.length === 0 &&
+        !enclosingSmall.querySelector('img, br')
+      ) {
+        parent.removeChild(enclosingSmall);
+      }
+
+      const r = document.createRange();
+      r.setStart(zwsp, 1);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+
+    const smallEl = document.createElement('small');
+    const zwsp = document.createTextNode('\u200B');
+    smallEl.appendChild(zwsp);
+    range.insertNode(smallEl);
+    const r = document.createRange();
+    r.setStart(zwsp, 1);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return;
+  }
+
+  // Non-collapsed selection completely within a single <small> element:
+  // unwrap only the selected slice while preserving <small> before/after.
+  if (enclosingSmall) {
+    const parent = enclosingSmall.parentNode;
+    if (!parent) return;
+
+    const afterRange = document.createRange();
+    afterRange.setStart(range.endContainer, range.endOffset);
+    afterRange.setEnd(enclosingSmall, enclosingSmall.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+
+    const midRange = document.createRange();
+    midRange.setStart(range.startContainer, range.startOffset);
+    midRange.setEnd(enclosingSmall, enclosingSmall.childNodes.length);
+    const midFrag = midRange.extractContents();
+    unwrapAllSmallInside(midFrag);
+
+    const midNodes = Array.from(midFrag.childNodes);
+    const ref = enclosingSmall.nextSibling;
+    for (const node of midNodes) {
+      parent.insertBefore(node, ref);
+    }
+
+    const hasAfterContent =
+      (afterFrag.textContent ?? '').replace(/\u200B/g, '').length > 0 ||
+      Boolean(afterFrag.querySelector('img, br'));
+    if (hasAfterContent) {
+      const afterSmall = document.createElement('small');
+      afterSmall.appendChild(afterFrag);
+      parent.insertBefore(afterSmall, ref);
+    }
+
+    const remainingText = (enclosingSmall.textContent ?? '').replace(
+      /\u200B/g,
+      ''
+    );
+    if (
+      remainingText.length === 0 &&
+      !enclosingSmall.querySelector('img, br')
+    ) {
+      parent.removeChild(enclosingSmall);
+    }
+
+    if (midNodes.length > 0) {
+      const r = document.createRange();
+      r.setStartBefore(midNodes[0]);
+      r.setEndAfter(midNodes[midNodes.length - 1]);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    return;
+  }
+
+  const previewFrag = range.cloneContents();
+  const hasBlockBoundary = Boolean(
+    previewFrag.querySelector('p, div, h1, h2, h3, li, blockquote, ul, ol, hr')
+  );
+
+  // Multi-block selection: apply <small> per text node so <small> never wraps blocks.
+  if (hasBlockBoundary) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      const t = current as Text;
+      if (
+        range.intersectsNode(t) &&
+        (t.nodeValue ?? '').replace(/\u200B/g, '').trim().length > 0
+      ) {
+        textNodes.push(t);
+      }
+      current = walker.nextNode();
+    }
+
+    if (textNodes.length === 0) return;
+
+    const allAlreadySmall = textNodes.every((t) => {
+      const s = t.parentElement?.closest('small');
+      return Boolean(s && root.contains(s));
+    });
+
+    if (allAlreadySmall) {
+      const seenSmalls = new Set<HTMLElement>();
+      for (const t of textNodes) {
+        const s = t.parentElement?.closest('small');
+        if (s && root.contains(s)) {
+          seenSmalls.add(s as HTMLElement);
+        }
+      }
+      for (const s of seenSmalls) {
+        unwrapSmallElement(s);
+      }
+      return;
+    }
+
+    for (const t of textNodes) {
+      const existingSmall = t.parentElement?.closest('small');
+      if (existingSmall && root.contains(existingSmall)) continue;
+
+      const startOffset = t === range.startContainer ? range.startOffset : 0;
+      const endOffset =
+        t === range.endContainer ? range.endOffset : (t.nodeValue?.length ?? 0);
+      if (endOffset <= startOffset) continue;
+
+      const subRange = document.createRange();
+      subRange.setStart(t, startOffset);
+      subRange.setEnd(t, endOffset);
+      const frag = subRange.extractContents();
+      const smallEl = document.createElement('small');
+      smallEl.appendChild(frag);
+      subRange.insertNode(smallEl);
+    }
+    return;
+  }
+
+  const allSelectedAlreadySmall =
+    Boolean(previewFrag.querySelector('small')) &&
+    !hasTextOutsideSmall(previewFrag, false);
+
+  if (allSelectedAlreadySmall) {
+    const frag = range.extractContents();
+    unwrapAllSmallInside(frag);
+    const insertedNodes = Array.from(frag.childNodes);
+    range.insertNode(frag);
+    if (insertedNodes.length > 0) {
+      const r = document.createRange();
+      r.setStartBefore(insertedNodes[0]);
+      r.setEndAfter(insertedNodes[insertedNodes.length - 1]);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    return;
+  }
+
+  const frag = range.extractContents();
+  unwrapAllSmallInside(frag);
+  const smallEl = document.createElement('small');
+  smallEl.appendChild(frag);
+  range.insertNode(smallEl);
+
+  const r = document.createRange();
+  r.selectNodeContents(smallEl);
+  sel.removeAllRanges();
+  sel.addRange(r);
 }
 
 export const RichTextEditor: React.FC<RichTextEditorProps> = ({
@@ -424,6 +699,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         break;
       case 'underline':
         document.execCommand('underline', false);
+        break;
+      case 'small':
+        toggleSmallInRichSelection(richRef.current);
         break;
       case 'h1':
         document.execCommand('formatBlock', false, 'h1');
@@ -1274,6 +1552,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       { action: 'bold', label: 'Bold (**text**)', icon: <Bold className="h-4 w-4" /> },
       { action: 'italic', label: 'Italic (_text_)', icon: <Italic className="h-4 w-4" /> },
       { action: 'underline', label: 'Underline', icon: <Underline className="h-4 w-4" /> },
+      { action: 'small', label: 'Very Small Text (<small>)', icon: <ALargeSmall className="h-4 w-4" /> },
       { action: 'h1', label: 'Heading 1', icon: <Heading1 className="h-4 w-4" /> },
       { action: 'h2', label: 'Heading 2', icon: <Heading2 className="h-4 w-4" /> },
       { action: 'h3', label: 'Heading 3', icon: <Heading3 className="h-4 w-4" /> },

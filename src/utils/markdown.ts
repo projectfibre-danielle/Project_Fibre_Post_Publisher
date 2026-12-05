@@ -2,6 +2,7 @@ export type FormatAction =
   | 'bold'
   | 'italic'
   | 'underline'
+  | 'small'
   | 'h1'
   | 'h2'
   | 'h3'
@@ -45,6 +46,7 @@ export interface InlineToken {
     | 'bold'
     | 'italic'
     | 'underline'
+    | 'small'
     | 'code'
     | 'link'
     | 'image'
@@ -258,6 +260,16 @@ function getAttr(attrString: string, name: string): string | null {
   return match ? (match[1] ?? match[2] ?? '') : null;
 }
 
+function isSmallFontSizeCss(value: string): boolean {
+  const s = value.trim().toLowerCase();
+  if (s === 'xx-small' || s === 'x-small' || s === 'smaller') return true;
+  const emMatch = /^(\d+(?:\.\d+)?)(em|rem)$/.exec(s);
+  if (emMatch) return parseFloat(emMatch[1]) <= 0.85;
+  const pxMatch = /^(\d+(?:\.\d+)?)px$/.exec(s);
+  if (pxMatch) return parseFloat(pxMatch[1]) <= 12.5;
+  return false;
+}
+
 export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
   if (!text) return [];
   if (depth > 8) return [{ type: 'text', text }];
@@ -265,20 +277,21 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
   const tokens: InlineToken[] = [];
   // Precedence order:
   // 1. <br />
-  // 2. <span style="...">...</span> (color and/or text-decoration: underline)
-  // 3. <u>...</u>
-  // 4. <strong>...</strong> / <b>...</b>
-  // 5. <em>...</em> / <i>...</i>
-  // 6. ![alt](url)
-  // 7. [label](url)
-  // 8. `inline code`
-  // 9. $inline math$
-  // 10. ***bold italic*** or ___bold italic___
-  // 11. **bold**
-  // 12. _italic_ (primary italic syntax, safe against snake_case identifiers)
-  // 13. *italic* (fallback for legacy posts)
+  // 2. <span style="...">...</span> (color, text-decoration: underline, and/or small font-size)
+  // 3. <small>...</small>
+  // 4. <u>...</u>
+  // 5. <strong>...</strong> / <b>...</b>
+  // 6. <em>...</em> / <i>...</i>
+  // 7. ![alt](url)
+  // 8. [label](url)
+  // 9. `inline code`
+  // 10. $inline math$
+  // 11. ***bold italic*** or ___bold italic___
+  // 12. **bold**
+  // 13. _italic_ (primary italic syntax, safe against snake_case identifiers)
+  // 14. *italic* (fallback for legacy posts)
   const pattern =
-    /(<br\s*\/?>|<span\s+style=["']([^"']+)["']\s*>|<u>([\s\S]*?)<\/u>|<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)>([\s\S]*?)<\/(?:em|i)>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*)))/gi;
+    /(<br\s*\/?>|<span\s+style=["']([^"']+)["']\s*>|<small\b[^>]*>([\s\S]*?)<\/small>|<u>([\s\S]*?)<\/u>|<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)>([\s\S]*?)<\/(?:em|i)>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*)))/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -324,77 +337,86 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
       const colorMatch = /color\s*:\s*([^;]+)/i.exec(styleStr);
       const rawColor = colorMatch ? normalizeColorToHex(colorMatch[1]) : null;
       const hasUnderline = /text-decoration(?:-line)?\s*:\s*underline/i.test(styleStr);
-      const innerTokens = parseInlineMarkdown(inner, depth + 1);
+      const fontSizeMatch = /font-size\s*:\s*([^;]+)/i.exec(styleStr);
+      const hasSmall = fontSizeMatch ? isSmallFontSizeCss(fontSizeMatch[1]) : false;
 
-      if (rawColor && hasUnderline) {
-        tokens.push({
-          type: 'color',
-          text: inner,
-          color: rawColor,
-          children: [
-            {
-              type: 'underline',
-              text: inner,
-              children: innerTokens,
-            },
-          ],
-        });
-      } else if (rawColor) {
-        tokens.push({
-          type: 'color',
-          text: inner,
-          color: rawColor,
-          children: innerTokens,
-        });
-      } else if (hasUnderline) {
-        tokens.push({
-          type: 'underline',
-          text: inner,
-          children: innerTokens,
-        });
-      } else {
-        tokens.push(...innerTokens);
+      let wrappedTokens = parseInlineMarkdown(inner, depth + 1);
+      if (hasUnderline) {
+        wrappedTokens = [
+          {
+            type: 'underline',
+            text: inner,
+            children: wrappedTokens,
+          },
+        ];
       }
+      if (rawColor) {
+        wrappedTokens = [
+          {
+            type: 'color',
+            text: inner,
+            color: rawColor,
+            children: wrappedTokens,
+          },
+        ];
+      }
+      if (hasSmall) {
+        wrappedTokens = [
+          {
+            type: 'small',
+            text: inner,
+            children: wrappedTokens,
+          },
+        ];
+      }
+
+      tokens.push(...wrappedTokens);
     } else if (match[3] !== undefined) {
       tokens.push({
-        type: 'underline',
+        type: 'small',
         text: match[3],
         children: parseInlineMarkdown(match[3], depth + 1),
       });
     } else if (match[4] !== undefined) {
       tokens.push({
-        type: 'bold',
+        type: 'underline',
         text: match[4],
         children: parseInlineMarkdown(match[4], depth + 1),
       });
     } else if (match[5] !== undefined) {
       tokens.push({
-        type: 'italic',
+        type: 'bold',
         text: match[5],
         children: parseInlineMarkdown(match[5], depth + 1),
       });
-    } else if (match[6] !== undefined && match[7] !== undefined) {
-      const src = match[7].trim();
+    } else if (match[6] !== undefined) {
+      tokens.push({
+        type: 'italic',
+        text: match[6],
+        children: parseInlineMarkdown(match[6], depth + 1),
+      });
+    } else if (match[7] !== undefined && match[8] !== undefined) {
+      const src = match[8].trim();
       tokens.push({
         type: 'image',
-        text: match[6],
-        alt: match[6],
+        text: match[7],
+        alt: match[7],
         src: isSafeUrl(src) ? src : '',
       });
-    } else if (match[8] !== undefined && match[9] !== undefined) {
-      const href = match[9].trim();
+    } else if (match[9] !== undefined && match[10] !== undefined) {
+      const href = match[10].trim();
       tokens.push({
         type: 'link',
-        text: match[8],
+        text: match[9],
         href: isSafeUrl(href) ? href : '#',
-        children: parseInlineMarkdown(match[8], depth + 1),
+        children: parseInlineMarkdown(match[9], depth + 1),
       });
-    } else if (match[10] !== undefined) {
-      tokens.push({ type: 'code', text: match[10] });
     } else if (match[11] !== undefined) {
-      tokens.push({ type: 'math_inline', text: match[11].trim() });
-    } else if (match[12] !== undefined || match[13] !== undefined) {
-      const inner = match[12] ?? match[13];
+      tokens.push({ type: 'code', text: match[11] });
+    } else if (match[12] !== undefined) {
+      tokens.push({ type: 'math_inline', text: match[12].trim() });
+    } else if (match[13] !== undefined || match[14] !== undefined) {
+      const inner = match[13] ?? match[14];
       tokens.push({
         type: 'bold',
         text: inner,
@@ -406,14 +428,14 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
           },
         ],
       });
-    } else if (match[14] !== undefined) {
+    } else if (match[15] !== undefined) {
       tokens.push({
         type: 'bold',
-        text: match[14],
-        children: parseInlineMarkdown(match[14], depth + 1),
+        text: match[15],
+        children: parseInlineMarkdown(match[15], depth + 1),
       });
-    } else if (match[15] !== undefined || match[16] !== undefined) {
-      const inner = match[15] ?? match[16];
+    } else if (match[16] !== undefined || match[17] !== undefined) {
+      const inner = match[16] ?? match[17];
       tokens.push({
         type: 'italic',
         text: inner,
@@ -846,6 +868,8 @@ function inlineTokensToHtml(tokens: InlineToken[]): string {
           return `<em>${innerHtml}</em>`;
         case 'underline':
           return `<u>${innerHtml}</u>`;
+        case 'small':
+          return `<small>${innerHtml}</small>`;
         case 'code':
           return `<code>${safe}</code>`;
         case 'br':
@@ -964,7 +988,7 @@ export function markdownToSafeHtml(markdown: string): string {
 
 function serializeInlineNode(node: Node, isLastChild = false): string {
   if (node.nodeType === Node.TEXT_NODE) {
-    return (node.textContent ?? '').replace(/\u00A0/g, ' ');
+    return (node.textContent ?? '').replace(/\u200B/g, '').replace(/\u00A0/g, ' ');
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
@@ -992,6 +1016,7 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
     case 'em':
     case 'i':
     case 'u':
+    case 'small':
     case 'font':
     case 'span': {
       const isSemanticTag = tag !== 'span' && tag !== 'font';
@@ -1010,10 +1035,14 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
         tag === 'b' ||
         el.style?.fontWeight === 'bold' ||
         Number(el.style?.fontWeight) >= 600;
+      const isSmall =
+        tag === 'small' ||
+        (tag === 'font' && el.getAttribute('size') === '1') ||
+        (el.style?.fontSize ? isSmallFontSizeCss(el.style.fontSize) : false);
       const rawColor = el.style?.color || el.getAttribute('color') || '';
       const hex = rawColor ? normalizeColorToHex(rawColor) : null;
 
-      if (!isBold && !isItalic && !isUnderline && !hex) {
+      if (!isBold && !isItalic && !isUnderline && !isSmall && !hex) {
         return inner;
       }
 
@@ -1033,6 +1062,9 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
         output = `<span style="text-decoration: underline;">${output}</span>`;
       } else if (hex) {
         output = `<span style="color: ${hex}">${output}</span>`;
+      }
+      if (isSmall) {
+        output = `<small>${output}</small>`;
       }
 
       return `${leading}${output}${trailing}`;
@@ -1296,7 +1328,9 @@ export function domToMarkdown(root: HTMLElement): string {
 
   for (const child of Array.from(root.childNodes)) {
     if (child.nodeType === Node.TEXT_NODE) {
-      inlineBuffer += (child.textContent ?? '').replace(/\u00A0/g, ' ');
+      inlineBuffer += (child.textContent ?? '')
+        .replace(/\u200B/g, '')
+        .replace(/\u00A0/g, ' ');
       continue;
     }
 
@@ -1390,6 +1424,47 @@ export function applyRawMarkdownFormat(
     const inner = selected || 'underlined text';
     const prefix = '<span style="text-decoration: underline;">';
     const inserted = `${prefix}${inner}</span>`;
+    const nextValue =
+      value.slice(0, selectionStart) + inserted + value.slice(selectionEnd);
+    return {
+      nextValue,
+      nextStart: selectionStart + prefix.length,
+      nextEnd: selectionStart + prefix.length + inner.length,
+    };
+  }
+
+  if (action === 'small') {
+    const unwrapMatch = /^<small\b[^>]*>([\s\S]*)<\/small>$/i.exec(selected);
+    if (unwrapMatch) {
+      const unwrapped = unwrapMatch[1];
+      const nextValue =
+        value.slice(0, selectionStart) + unwrapped + value.slice(selectionEnd);
+      return {
+        nextValue,
+        nextStart: selectionStart,
+        nextEnd: selectionStart + unwrapped.length,
+      };
+    }
+
+    const openBefore = /<small\b[^>]*>$/i.exec(value.slice(0, selectionStart));
+    const closeAfter = /^<\/small>/i.exec(value.slice(selectionEnd));
+    if (openBefore && closeAfter) {
+      const openLen = openBefore[0].length;
+      const closeLen = closeAfter[0].length;
+      const nextValue =
+        value.slice(0, selectionStart - openLen) +
+        selected +
+        value.slice(selectionEnd + closeLen);
+      return {
+        nextValue,
+        nextStart: selectionStart - openLen,
+        nextEnd: selectionEnd - openLen,
+      };
+    }
+
+    const inner = selected || 'small text';
+    const prefix = '<small>';
+    const inserted = `${prefix}${inner}</small>`;
     const nextValue =
       value.slice(0, selectionStart) + inserted + value.slice(selectionEnd);
     return {

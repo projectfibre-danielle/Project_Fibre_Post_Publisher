@@ -124,6 +124,12 @@ function renderInlineTokens(
             {inner}
           </span>
         );
+      case 'small':
+        return (
+          <small key={idx} className="text-[0.72em] leading-snug">
+            {inner}
+          </small>
+        );
       case 'code':
         return (
           <code

@@ -209,6 +209,11 @@
   text-underline-offset: 3px;
 }
 
+.rich-editor-surface small {
+  font-size: 0.72em;
+  line-height: 1.45;
+}
+
 .rich-editor-surface [data-video-embed="true"] {
   display: flex;
   align-items: center;

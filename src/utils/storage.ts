@@ -7,7 +7,7 @@ const REMOVE_DRAFT_ON_PUBLISH_KEY = 'project_fibre_remove_draft_on_publish';
 
 export const DEFAULT_GITHUB_SETTINGS: GitHubSettings = {
   owner: '',
-  repo: 'Project_fibre',
+  repo: 'Project_Fibre_Blog',
   path: 'src/data/posts.json',
   branch: 'main',
   draftsBranch: 'drafts',
@@ -41,6 +41,9 @@ export function createEmptyDraft(): DraftPost {
     title: '',
     slug: '',
     date: getTodayDateString(),
+    publishedDate: null,
+    updatedDate: '',
+    setUpdatedDate: false,
     categoryTags: '',
     summary: '',
     content: '',
@@ -57,8 +60,10 @@ export function loadGitHubSettings(): GitHubSettings {
       owner: typeof parsed.owner === 'string' ? parsed.owner : '',
       repo:
         typeof parsed.repo === 'string' && parsed.repo.trim()
-          ? parsed.repo
-          : 'Project_fibre',
+          ? parsed.repo.trim() === 'Project_fibre'
+            ? 'Project_Fibre_Blog'
+            : parsed.repo
+          : 'Project_Fibre_Blog',
       path:
         typeof parsed.path === 'string' && parsed.path.trim()
           ? parsed.path
@@ -107,7 +112,19 @@ export function loadDraftPost(): DraftPost {
       date:
         typeof parsed.date === 'string' && parsed.date
           ? parsed.date
-          : getTodayDateString(),
+          : typeof parsed.publishedDate === 'string' && parsed.publishedDate
+            ? parsed.publishedDate
+            : getTodayDateString(),
+      publishedDate:
+        typeof parsed.publishedDate === 'string' && parsed.publishedDate
+          ? parsed.publishedDate
+          : null,
+      updatedDate:
+        typeof parsed.updatedDate === 'string' ? parsed.updatedDate : '',
+      setUpdatedDate:
+        typeof parsed.setUpdatedDate === 'boolean'
+          ? parsed.setUpdatedDate
+          : false,
       categoryTags:
         typeof parsed.categoryTags === 'string' ? parsed.categoryTags : '',
       summary: typeof parsed.summary === 'string' ? parsed.summary : '',
@@ -152,7 +169,19 @@ export function loadSavedDrafts(): SavedDraft[] {
         date:
           typeof item.date === 'string' && item.date
             ? item.date
-            : getTodayDateString(),
+            : typeof item.publishedDate === 'string' && item.publishedDate
+              ? item.publishedDate
+              : getTodayDateString(),
+        publishedDate:
+          typeof item.publishedDate === 'string' && item.publishedDate
+            ? item.publishedDate
+            : null,
+        updatedDate:
+          typeof item.updatedDate === 'string' ? item.updatedDate : '',
+        setUpdatedDate:
+          typeof item.setUpdatedDate === 'boolean'
+            ? item.setUpdatedDate
+            : false,
         categoryTags:
           typeof item.categoryTags === 'string' ? item.categoryTags : '',
         summary: typeof item.summary === 'string' ? item.summary : '',
@@ -207,6 +236,9 @@ export function upsertSavedDraft(
     title: draft.title,
     slug: draft.slug,
     date: draft.date,
+    publishedDate: draft.publishedDate ?? null,
+    updatedDate: draft.updatedDate ?? '',
+    setUpdatedDate: Boolean(draft.setUpdatedDate),
     categoryTags: draft.categoryTags,
     summary: draft.summary,
     content: draft.content,

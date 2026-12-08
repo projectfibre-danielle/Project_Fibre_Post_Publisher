@@ -24,6 +24,8 @@ interface MarkdownPreviewProps {
   title: string;
   slug: string;
   date: string;
+  publishedDate?: string | null;
+  updatedDate?: string;
   categoryTags: string;
   summary: string;
   content: string;
@@ -473,6 +475,8 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   title,
   slug,
   date,
+  publishedDate,
+  updatedDate,
   categoryTags,
   summary,
   content,
@@ -481,12 +485,19 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   const { tags } = parseTagsInput(categoryTags);
   const { words, minutes } = calculateReadingStats(content);
   const resolvedSlug = slugify(slug.trim() || title.trim());
+  const displayPublishedDate = publishedDate || date || 'Undated';
 
   return (
     <article className="mx-auto max-w-[68ch] px-1 py-2">
       <header className="border-b border-[#E4E4E7] pb-6">
         <div className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#71717A] tabular-nums">
-          <span>{date || 'Undated'}</span>
+          <span>{displayPublishedDate}</span>
+          {updatedDate && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>Updated {updatedDate}</span>
+            </>
+          )}
           {tags.length > 0 && (
             <>
               <span aria-hidden="true">·</span>

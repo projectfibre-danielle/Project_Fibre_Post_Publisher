@@ -25,6 +25,7 @@ import {
 import {
   createEmptyDraft,
   deleteSavedDraftById,
+  getTodayDateString,
   hasDraftContent,
   loadDraftPost,
   loadGitHubSettings,
@@ -47,6 +48,9 @@ function getRemoteSnapshotKey(draft: DraftPost): string {
     title: draft.title,
     slug: draft.slug,
     date: draft.date,
+    publishedDate: draft.publishedDate ?? null,
+    updatedDate: draft.updatedDate ?? '',
+    setUpdatedDate: Boolean(draft.setUpdatedDate),
     categoryTags: draft.categoryTags,
     summary: draft.summary,
     content: draft.content,
@@ -345,6 +349,8 @@ export default function App() {
       'slug',
       'title',
       'date',
+      'publishedDate',
+      'updatedDate',
       'category',
       'tags',
       'excerpt',
@@ -360,12 +366,16 @@ export default function App() {
       }
     }
 
+    const originalDate = post.publishedDate || post.date || getTodayDateString();
     const nextDraft: DraftPost = {
       activeDraftId: null,
       editingId: post.id,
       title: post.title,
       slug: post.slug,
-      date: post.date || new Date().toISOString().slice(0, 10),
+      date: originalDate,
+      publishedDate: originalDate,
+      updatedDate: getTodayDateString(),
+      setUpdatedDate: true,
       categoryTags:
         post.tags.length > 0 ? post.tags.join(', ') : post.category || '',
       summary: post.excerpt || post.summary || '',
@@ -570,7 +580,10 @@ export default function App() {
       editingId: saved.editingId,
       title: saved.title,
       slug: saved.slug,
-      date: saved.date || new Date().toISOString().slice(0, 10),
+      date: saved.date || saved.publishedDate || getTodayDateString(),
+      publishedDate: saved.publishedDate ?? (saved.editingId ? saved.date : null),
+      updatedDate: saved.updatedDate ?? '',
+      setUpdatedDate: Boolean(saved.setUpdatedDate),
       categoryTags: saved.categoryTags,
       summary: saved.summary,
       content: saved.content,
@@ -695,11 +708,17 @@ export default function App() {
         (Boolean(targetDraft.activeDraftId) &&
           targetDraft.activeDraftId === draft.activeDraftId)
       ) {
+        const preservedPublishDate =
+          savedPost.publishedDate || savedPost.date || draft.date;
         const nextActiveDraft: DraftPost = {
           ...draft,
           activeDraftId: nextActiveDraftId,
           editingId: savedPost.id,
           slug: savedPost.slug,
+          date: preservedPublishDate,
+          publishedDate: preservedPublishDate,
+          updatedDate: savedPost.updatedDate ?? '',
+          setUpdatedDate: Boolean(savedPost.updatedDate),
           createdAt: savedPost.createdAt ?? null,
         };
         loadedRemoteSnapshotRef.current = !nextActiveDraftId
@@ -714,7 +733,9 @@ export default function App() {
         title: wasUpdate
           ? `Updated "${savedPost.title}"`
           : `Published "${savedPost.title}"`,
-        message: `Committed "Publish post: ${savedPost.title}" to ${settings.branch}`,
+        message: wasUpdate
+          ? `Committed "Update post: ${savedPost.title}" to ${settings.branch} (kept publishedDate ${savedPost.publishedDate || savedPost.date} & slug ${savedPost.slug})`
+          : `Committed "Publish post: ${savedPost.title}" to ${settings.branch}`,
         commitSha: result.commitSha,
         commitUrl: result.commitUrl,
       });
@@ -1026,7 +1047,10 @@ export default function App() {
                         updateDraft((prev) => ({
                           ...prev,
                           title: nextTitle,
-                          slug: slugTouched ? prev.slug : slugify(nextTitle),
+                          slug:
+                            slugTouched || prev.editingId
+                              ? prev.slug
+                              : slugify(nextTitle),
                         }));
                       }}
                       placeholder="Post Title"
@@ -1040,16 +1064,28 @@ export default function App() {
                         htmlFor="post-date-input"
                         className="mb-1 block text-xs font-medium text-[#52525B]"
                       >
-                        Date
+                        {draft.editingId ? 'Published Date (locked)' : 'Published Date'}
                       </label>
                       <input
                         id="post-date-input"
                         type="date"
-                        value={draft.date}
-                        onChange={(e) =>
-                          updateDraft((prev) => ({ ...prev, date: e.target.value }))
+                        readOnly={Boolean(draft.editingId)}
+                        disabled={Boolean(draft.editingId)}
+                        value={draft.editingId ? draft.publishedDate || draft.date : draft.date}
+                        onChange={(e) => {
+                          if (draft.editingId) return;
+                          updateDraft((prev) => ({ ...prev, date: e.target.value }));
+                        }}
+                        title={
+                          draft.editingId
+                            ? 'Original publishedDate is preserved when updating an already-published post.'
+                            : undefined
                         }
-                        className="w-full rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-sm text-[#18181B] tabular-nums focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                        className={`w-full rounded-lg border border-[#E4E4E7] px-3 py-1.5 text-sm tabular-nums focus:outline-none ${
+                          draft.editingId
+                            ? 'cursor-not-allowed bg-[#F4F4F5] text-[#52525B]'
+                            : 'bg-[#FAFAFA] text-[#18181B] focus:border-[#2563EB] focus:bg-white'
+                        }`}
                       />
                     </div>
 
@@ -1080,24 +1116,88 @@ export default function App() {
                         htmlFor="post-slug-input"
                         className="mb-1 block text-xs font-medium text-[#52525B]"
                       >
-                        Slug
+                        {draft.editingId ? 'Slug / Filename (locked)' : 'Slug'}
                       </label>
                       <input
                         id="post-slug-input"
                         type="text"
+                        readOnly={Boolean(draft.editingId)}
+                        disabled={Boolean(draft.editingId)}
                         value={draft.slug}
                         onChange={(e) => {
+                          if (draft.editingId) return;
                           setSlugTouched(true);
                           updateDraft((prev) => ({
                             ...prev,
                             slug: e.target.value,
                           }));
                         }}
+                        title={
+                          draft.editingId
+                            ? 'Original post slug is preserved so existing links stay intact.'
+                            : undefined
+                        }
                         placeholder="auto-generated-slug"
-                        className="w-full rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 font-mono text-xs text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                        className={`w-full rounded-lg border border-[#E4E4E7] px-3 py-1.5 font-mono text-xs placeholder:text-[#A1A1AA] focus:outline-none ${
+                          draft.editingId
+                            ? 'cursor-not-allowed bg-[#F4F4F5] text-[#52525B]'
+                            : 'bg-[#FAFAFA] text-[#18181B] focus:border-[#2563EB] focus:bg-white'
+                        }`}
                       />
                     </div>
                   </div>
+
+                  {draft.editingId && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 py-2.5">
+                      <label
+                        htmlFor="post-set-updated-date"
+                        className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#3F3F46]"
+                      >
+                        <input
+                          id="post-set-updated-date"
+                          type="checkbox"
+                          checked={Boolean(draft.setUpdatedDate)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              setUpdatedDate: checked,
+                              updatedDate:
+                                checked && !prev.updatedDate
+                                  ? getTodayDateString()
+                                  : prev.updatedDate,
+                            }));
+                          }}
+                          className="h-3.5 w-3.5 rounded border-[#D4D4D8] text-[#2563EB] focus:ring-[#2563EB]"
+                        />
+                        <span>Set updatedDate on publish</span>
+                      </label>
+
+                      {draft.setUpdatedDate ? (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor="post-updated-date-input" className="sr-only">
+                            Updated Date
+                          </label>
+                          <input
+                            id="post-updated-date-input"
+                            type="date"
+                            value={draft.updatedDate || getTodayDateString()}
+                            onChange={(e) =>
+                              updateDraft((prev) => ({
+                                ...prev,
+                                updatedDate: e.target.value,
+                              }))
+                            }
+                            className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs text-[#18181B] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[#71717A]">
+                          Keeps original publishedDate without adding updatedDate
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     <label
@@ -1153,6 +1253,12 @@ export default function App() {
                 title={draft.title}
                 slug={draft.slug}
                 date={draft.date}
+                publishedDate={draft.publishedDate}
+                updatedDate={
+                  draft.editingId && draft.setUpdatedDate
+                    ? draft.updatedDate || getTodayDateString()
+                    : undefined
+                }
                 categoryTags={draft.categoryTags}
                 summary={draft.summary}
                 content={draft.content}

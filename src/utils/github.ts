@@ -113,7 +113,18 @@ function normalizePostRecord(raw: unknown, index: number): BlogPost {
         : typeof item.markdown === 'string'
           ? item.markdown
           : '';
-  const date = typeof item.date === 'string' && item.date ? item.date : '';
+  const rawPublishedDate =
+    typeof item.publishedDate === 'string' && item.publishedDate
+      ? item.publishedDate
+      : '';
+  const rawDate =
+    typeof item.date === 'string' && item.date ? item.date : '';
+  const publishedDate = rawPublishedDate || rawDate;
+  const date = rawDate || rawPublishedDate;
+  const updatedDate =
+    typeof item.updatedDate === 'string' && item.updatedDate
+      ? item.updatedDate
+      : undefined;
   const id =
     typeof item.id === 'string' && item.id
       ? item.id
@@ -135,6 +146,8 @@ function normalizePostRecord(raw: unknown, index: number): BlogPost {
     slug,
     title,
     date,
+    ...(publishedDate ? { publishedDate } : {}),
+    ...(updatedDate ? { updatedDate } : {}),
     category,
     tags,
     excerpt,
@@ -315,28 +328,75 @@ export async function publishPostToGitHub(
   onProgress('Preparing UTF-8 JSON payload...');
 
   const nowIso = new Date().toISOString();
+  const todayDate = getTodayDateString();
   const { category, tags } = parseTagsInput(draft.categoryTags);
-  const resolvedSlug = slugify(draft.slug.trim() || title) || `post-${Date.now()}`;
+  const inputSlug = slugify(draft.slug.trim() || title) || `post-${Date.now()}`;
 
   const existingIndex = draft.editingId
     ? existingPosts.findIndex((p) => p.id === draft.editingId)
     : -1;
 
   const wasUpdate = existingIndex !== -1;
+  const existingPost = wasUpdate ? existingPosts[existingIndex] : null;
+
+  // Preserve original slug/filename and publishedDate/date when editing an already-published post
+  const resolvedSlug =
+    wasUpdate && existingPost?.slug ? existingPost.slug : inputSlug;
+  const resolvedPublishDate = wasUpdate
+    ? existingPost?.publishedDate ||
+      existingPost?.date ||
+      draft.publishedDate ||
+      draft.date ||
+      todayDate
+    : draft.date || todayDate;
+
+  let resolvedUpdatedDate: string | undefined;
+  if (wasUpdate) {
+    if (draft.setUpdatedDate === true) {
+      resolvedUpdatedDate = draft.updatedDate?.trim() || todayDate;
+    } else if (draft.setUpdatedDate === false) {
+      resolvedUpdatedDate = undefined;
+    } else if (draft.updatedDate?.trim()) {
+      resolvedUpdatedDate = draft.updatedDate.trim();
+    } else if (existingPost?.updatedDate) {
+      resolvedUpdatedDate = existingPost.updatedDate;
+    }
+  } else if (draft.setUpdatedDate && draft.updatedDate?.trim()) {
+    resolvedUpdatedDate = draft.updatedDate.trim();
+  }
+
+  const baseRecord: Record<string, unknown> = {
+    ...(existingPost ?? {}),
+    ...(draft.extraFields ?? {}),
+  };
+  delete baseRecord.updatedDate;
+  if (wasUpdate && existingPost) {
+    if (typeof existingPost.filename === 'string') {
+      baseRecord.filename = existingPost.filename;
+    }
+    if (typeof existingPost.fileName === 'string') {
+      baseRecord.fileName = existingPost.fileName;
+    }
+  }
 
   const savedPost: BlogPost = {
-    ...(draft.extraFields ?? {}),
-    id: draft.editingId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `post-${Date.now()}`),
+    ...baseRecord,
+    id:
+      draft.editingId ||
+      (typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `post-${Date.now()}`),
     slug: resolvedSlug,
     title,
-    date: draft.date || new Date().toISOString().slice(0, 10),
+    date: resolvedPublishDate,
+    publishedDate: resolvedPublishDate,
+    ...(resolvedUpdatedDate ? { updatedDate: resolvedUpdatedDate } : {}),
     category,
     tags,
     excerpt: draft.summary.trim(),
     content: draft.content.trim(),
     createdAt:
-      (wasUpdate ? existingPosts[existingIndex].createdAt : draft.createdAt) ||
-      nowIso,
+      (wasUpdate ? existingPost?.createdAt : draft.createdAt) || nowIso,
     updatedAt: nowIso,
   };
 
@@ -344,7 +404,7 @@ export async function publishPostToGitHub(
     ? existingPosts.map((post, idx) => (idx === existingIndex ? savedPost : post))
     : [savedPost, ...existingPosts];
 
-  const commitMessage = `Publish post: ${title}`;
+  const commitMessage = wasUpdate ? `Update post: ${title}` : `Publish post: ${title}`;
   onProgress(`Committing "${commitMessage}" to GitHub...`);
 
   const result = await commitPostsToGitHub(
@@ -438,7 +498,17 @@ function normalizeDraftRecord(raw: unknown): SavedDraft | null {
     date:
       typeof item.date === 'string' && item.date
         ? item.date
-        : getTodayDateString(),
+        : typeof item.publishedDate === 'string' && item.publishedDate
+          ? item.publishedDate
+          : getTodayDateString(),
+    publishedDate:
+      typeof item.publishedDate === 'string' && item.publishedDate
+        ? item.publishedDate
+        : null,
+    updatedDate:
+      typeof item.updatedDate === 'string' ? item.updatedDate : '',
+    setUpdatedDate:
+      typeof item.setUpdatedDate === 'boolean' ? item.setUpdatedDate : false,
     categoryTags: typeof item.categoryTags === 'string' ? item.categoryTags : '',
     summary: typeof item.summary === 'string' ? item.summary : '',
     content: typeof item.content === 'string' ? item.content : '',

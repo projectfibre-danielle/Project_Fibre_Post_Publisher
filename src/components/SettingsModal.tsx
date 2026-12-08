@@ -94,7 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     const cleaned: GitHubSettings = {
       owner: form.owner.trim(),
-      repo: form.repo.trim() || 'Project_fibre',
+      repo: form.repo.trim() || 'Project_Fibre_Blog',
       path: form.path.trim() || 'src/data/posts.json',
       branch: form.branch.trim() || 'main',
       draftsBranch: form.draftsBranch.trim() || 'drafts',
@@ -125,7 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const cleaned: GitHubSettings = {
         ...form,
         owner: form.owner.trim(),
-        repo: form.repo.trim() || 'Project_fibre',
+        repo: form.repo.trim() || 'Project_Fibre_Blog',
         path: form.path.trim() || 'src/data/posts.json',
         branch: form.branch.trim() || 'main',
         draftsBranch: form.draftsBranch.trim() || 'drafts',
@@ -231,7 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   required
                   value={form.repo}
                   onChange={(e) => setForm({ ...form, repo: e.target.value })}
-                  placeholder="Project_fibre"
+                  placeholder="Project_Fibre_Blog"
                   className="w-full rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 text-sm text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -356,7 +356,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
               <p className="mt-1.5 text-[12px] leading-relaxed text-[#71717A]">
-                Requires fine-grained token access to <span className="font-mono text-[#3F3F46]">{form.repo || 'Project_fibre'}</span> with repository permission <span className="font-medium text-[#3F3F46]">Contents: Read and write</span>.
+                Requires fine-grained token access to <span className="font-mono text-[#3F3F46]">{form.repo || 'Project_Fibre_Blog'}</span> with repository permission <span className="font-medium text-[#3F3F46]">Contents: Read and write</span>.
               </p>
             </div>
 
@@ -392,7 +392,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="text"
                   value={form.tokenNote}
                   onChange={(e) => setForm({ ...form, tokenNote: e.target.value })}
-                  placeholder="e.g. 90-day Project_fibre PAT"
+                  placeholder="e.g. 90-day Project_Fibre_Blog PAT"
                   className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-sm text-[#18181B] focus:border-[#2563EB] focus:outline-none"
                 />
               </div>

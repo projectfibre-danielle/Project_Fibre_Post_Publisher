@@ -15,6 +15,8 @@ export interface BlogPost {
   slug: string;
   title: string;
   date: string;
+  publishedDate?: string;
+  updatedDate?: string;
   excerpt: string;
   tags: string[];
   content: string;
@@ -31,6 +33,9 @@ export interface DraftPost {
   title: string;
   slug: string;
   date: string;
+  publishedDate?: string | null;
+  updatedDate?: string;
+  setUpdatedDate?: boolean;
   categoryTags: string;
   summary: string;
   content: string;

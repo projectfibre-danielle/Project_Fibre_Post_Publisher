@@ -11,6 +11,7 @@ import {
   Code2,
   Eraser,
   FileText,
+  FolderOpen,
   Heading1,
   Heading2,
   Heading3,
@@ -25,11 +26,18 @@ import {
   OctagonAlert,
   Palette,
   Quote,
+  RefreshCw,
   Sigma,
   SquareFunction,
   Underline,
   Video,
 } from 'lucide-react';
+import { GitHubSettings } from '../types/blog';
+import {
+  fetchRepoImageList,
+  RepoImageAsset,
+  resolveRepoImageUrl,
+} from '../utils/github';
 import {
   applyRawEnterReset,
   applyRawMarkdownFormat,
@@ -37,9 +45,11 @@ import {
   calculateReadingStats,
   domToMarkdown,
   FormatAction,
+  isRepoAssetPath,
   isSafeHexColor,
   isSafeUrl,
   markdownToSafeHtml,
+  normalizeImageInput,
   parseIndentRem,
   PRESET_TEXT_COLORS,
   resolveVideoEmbed,
@@ -55,6 +65,7 @@ interface RichTextEditorProps {
   editorMode: EditorMode;
   onEditorModeChange: (mode: EditorMode) => void;
   syncVersion: number;
+  githubSettings?: GitHubSettings;
 }
 
 const SANITIZE_ALLOWED_TAGS = new Set([
@@ -116,9 +127,13 @@ function sanitizePastedHtml(html: string): string {
       }
     }
     if (tag === 'img') {
-      const src = el.getAttribute('src') ?? '';
+      const src =
+        el.getAttribute('data-repo-src') || el.getAttribute('src') || '';
       const alt = el.getAttribute('alt') ?? '';
       if (!isSafeUrl(src)) return null;
+      if (isRepoAssetPath(src)) {
+        cleanEl.setAttribute('data-repo-src', src);
+      }
       cleanEl.setAttribute('src', src);
       cleanEl.setAttribute('alt', alt);
     }
@@ -476,12 +491,44 @@ function toggleSmallInRichSelection(root: HTMLElement): void {
   sel.addRange(r);
 }
 
+function hydrateRepoImagesInRichEditor(
+  root: HTMLElement | null,
+  settings?: GitHubSettings
+): void {
+  if (!root) return;
+  const imgs = Array.from(root.querySelectorAll('img'));
+  for (const img of imgs) {
+    const repoPath = (
+      img.getAttribute('data-repo-src') ||
+      img.getAttribute('src') ||
+      ''
+    ).trim();
+    if (!repoPath || !isRepoAssetPath(repoPath)) continue;
+
+    img.setAttribute('data-repo-src', repoPath);
+    if (!img.getAttribute('title')) {
+      img.setAttribute('title', `Blog repo image path: ${repoPath}`);
+    }
+
+    const requestKey = `${settings?.owner ?? ''}/${settings?.repo ?? ''}@${settings?.branch ?? ''}::${repoPath}`;
+    if (img.getAttribute('data-resolved-key') === requestKey) continue;
+    img.setAttribute('data-resolved-key', requestKey);
+
+    void resolveRepoImageUrl(repoPath, settings).then((resolved) => {
+      if (resolved && img.isConnected) {
+        img.src = resolved;
+      }
+    });
+  }
+}
+
 export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   value,
   onChange,
   editorMode,
   onEditorModeChange,
   syncVersion,
+  githubSettings,
 }) => {
   const richRef = useRef<HTMLDivElement>(null);
   const rawRef = useRef<HTMLTextAreaElement>(null);
@@ -503,6 +550,12 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   // Image/GIF popover state
   const [imageUrl, setImageUrl] = useState('');
   const [imageAlt, setImageAlt] = useState('');
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [showRepoImages, setShowRepoImages] = useState(false);
+  const [repoImages, setRepoImages] = useState<RepoImageAsset[]>([]);
+  const [loadingRepoImages, setLoadingRepoImages] = useState(false);
+  const [repoImagesError, setRepoImagesError] = useState<string | null>(null);
+  const [repoImageFilter, setRepoImageFilter] = useState('');
 
   // Video popover state
   const [videoUrl, setVideoUrl] = useState('');
@@ -525,8 +578,17 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         richRef.current.innerHTML = markdownToSafeHtml(value);
         lastEmittedRef.current = value;
       }
+      hydrateRepoImagesInRichEditor(richRef.current, githubSettings);
     }
-  }, [editorMode, syncVersion, value]);
+  }, [
+    editorMode,
+    syncVersion,
+    value,
+    githubSettings?.owner,
+    githubSettings?.repo,
+    githubSettings?.branch,
+    githubSettings?.token,
+  ]);
 
   const handleModeSwitch = (nextMode: EditorMode) => {
     if (nextMode === editorMode) return;
@@ -645,6 +707,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     if (action === 'image') {
       setImageAlt(getCurrentSelectedText());
       setImageUrl('');
+      setImageError(null);
+      setRepoImagesError(null);
       openPopover('image');
       return;
     }
@@ -1010,10 +1074,45 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     setActivePopover('none');
   };
 
+  const handleBrowseRepoImages = async (forceRefresh = false) => {
+    if (!forceRefresh && showRepoImages) {
+      setShowRepoImages(false);
+      return;
+    }
+    setShowRepoImages(true);
+    if (!forceRefresh && repoImages.length > 0) return;
+
+    if (!githubSettings) {
+      setRepoImagesError('Configure GitHub Settings to browse repository images.');
+      return;
+    }
+
+    setLoadingRepoImages(true);
+    setRepoImagesError(null);
+    try {
+      const files = await fetchRepoImageList(githubSettings);
+      setRepoImages(files);
+    } catch (err) {
+      setRepoImagesError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to load images from the blog repository.'
+      );
+    } finally {
+      setLoadingRepoImages(false);
+    }
+  };
+
   const handleInsertImage = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUrl = imageUrl.trim();
-    if (!cleanUrl || !isSafeUrl(cleanUrl)) return;
+    const cleanUrl = normalizeImageInput(imageUrl);
+    if (!cleanUrl || !isSafeUrl(cleanUrl)) {
+      setImageError(
+        'Enter a valid blog repository path (e.g. /images/weave.jpg or images/weave.jpg) or an https:// URL.'
+      );
+      return;
+    }
+    setImageError(null);
     const alt = imageAlt.trim() || 'Image';
 
     if (editorMode === 'raw') {
@@ -1042,10 +1141,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
     const p = document.createElement('p');
     const img = document.createElement('img');
+    if (isRepoAssetPath(cleanUrl)) {
+      img.setAttribute('data-repo-src', cleanUrl);
+    }
     img.src = cleanUrl;
     img.alt = alt;
     p.appendChild(img);
     insertHtmlAtRichCaret(p);
+    hydrateRepoImagesInRichEditor(richRef.current, githubSettings);
     setActivePopover('none');
   };
 
@@ -1170,6 +1273,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       const safeHtml = markdownToSafeHtml(convertedMd);
       document.execCommand('insertHTML', false, safeHtml || plain);
       syncRichToMarkdown();
+      hydrateRepoImagesInRichEditor(richRef.current, githubSettings);
     }
   };
 
@@ -1841,20 +1945,49 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         {activePopover === 'image' && (
           <form
             onSubmit={handleInsertImage}
-            className="absolute top-full left-3 z-30 mt-2 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl border border-[#E4E4E7] bg-white p-3.5 shadow-lg"
+            className="absolute top-full left-3 z-30 mt-2 flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl border border-[#E4E4E7] bg-white p-3.5 shadow-lg"
           >
-            <div className="text-xs font-semibold text-[#18181B]">
-              Insert Image or GIF
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#18181B]">
+                Insert Image or GIF
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleBrowseRepoImages(false)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[#3F3F46] hover:bg-[#F4F4F5]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {showRepoImages
+                  ? 'Hide repo images'
+                  : `Browse ${githubSettings?.repo || 'blog repo'}`}
+              </button>
             </div>
             <input
               type="text"
               required
               autoFocus
               value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              placeholder="https://example.com/media.gif or /images/photo.jpg"
+              onChange={(e) => {
+                setImageUrl(e.target.value);
+                if (imageError) setImageError(null);
+              }}
+              placeholder="/images/weave.jpg, public/images/weave.jpg, or https://..."
               className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 font-mono text-xs text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
+            <p className="text-[11px] leading-snug text-[#71717A]">
+              Accepts relative paths from{' '}
+              <span className="font-mono font-medium text-[#3F3F46]">
+                {githubSettings?.repo || 'Project_Fibre_Blog'}
+              </span>{' '}
+              (e.g. <span className="font-mono">/images/hero.jpg</span> or{' '}
+              <span className="font-mono">images/hero.jpg</span>) as well as{' '}
+              <span className="font-mono">https://</span> URLs.
+            </p>
+            {imageError && (
+              <p className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                {imageError}
+              </p>
+            )}
             <input
               type="text"
               value={imageAlt}
@@ -1862,6 +1995,93 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               placeholder="Alt text description (for accessibility)"
               className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-sm text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
+
+            {showRepoImages && (
+              <div className="flex flex-col gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={repoImageFilter}
+                    onChange={(e) => setRepoImageFilter(e.target.value)}
+                    placeholder="Filter images in blog repo..."
+                    className="min-w-0 flex-1 rounded-md border border-[#E4E4E7] bg-white px-2 py-1 text-xs text-[#18181B] focus:border-[#2563EB] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleBrowseRepoImages(true)}
+                    disabled={loadingRepoImages}
+                    title="Refresh repository image list"
+                    className="inline-flex shrink-0 items-center justify-center rounded-md border border-[#E4E4E7] bg-white p-1.5 text-[#52525B] hover:bg-[#F4F4F5] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${loadingRepoImages ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                </div>
+
+                {loadingRepoImages ? (
+                  <p className="py-2 text-center text-[11px] text-[#71717A]">
+                    Loading images from {githubSettings?.owner}/{githubSettings?.repo}...
+                  </p>
+                ) : repoImagesError ? (
+                  <p className="py-1 text-[11px] text-red-600">{repoImagesError}</p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto divide-y divide-[#E4E4E7] rounded-md border border-[#E4E4E7] bg-white">
+                    {repoImages
+                      .filter((item) => {
+                        const q = repoImageFilter.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          item.embedPath.toLowerCase().includes(q) ||
+                          item.repoPath.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((item) => (
+                        <button
+                          key={item.repoPath}
+                          type="button"
+                          onClick={() => {
+                            setImageUrl(item.embedPath);
+                            setImageError(null);
+                            if (!imageAlt.trim()) {
+                              const fileBase =
+                                item.repoPath
+                                  .split('/')
+                                  .pop()
+                                  ?.replace(/\.[^.]+$/, '')
+                                  .replace(/[-_]+/g, ' ') ?? '';
+                              if (fileBase) setImageAlt(fileBase);
+                            }
+                          }}
+                          className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-[#F4F4F5]"
+                        >
+                          <span className="truncate font-mono text-[11px] text-[#18181B]">
+                            {item.embedPath}
+                          </span>
+                          {item.repoPath !== item.embedPath.replace(/^\//, '') && (
+                            <span className="shrink-0 font-mono text-[10px] text-[#71717A]">
+                              {item.repoPath}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    {repoImages.filter((item) => {
+                      const q = repoImageFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        item.embedPath.toLowerCase().includes(q) ||
+                        item.repoPath.toLowerCase().includes(q)
+                      );
+                    }).length === 0 && (
+                      <p className="px-2.5 py-2 text-center text-[11px] text-[#71717A]">
+                        No matching image files found in repository.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-0.5">
               <button
                 type="button"

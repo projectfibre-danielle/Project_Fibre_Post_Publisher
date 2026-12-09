@@ -1,4 +1,5 @@
 import { BlogPost, DraftPost, GitHubSettings, SavedDraft } from '../types/blog';
+import { isRepoAssetPath } from './markdown';
 import {
   getTodayDateString,
   mergeSavedDraftLists,
@@ -887,4 +888,205 @@ export async function syncDraftsWithGitHub(
     throw err;
   }
 }
+
+export interface RepoImageAsset {
+  repoPath: string;
+  embedPath: string;
+}
+
+const resolvedRepoImageCache = new Map<string, Promise<string | null>>();
+
+function safeDecodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+export function buildCandidateRepoPaths(rawSrc: string): string[] {
+  const cleaned = safeDecodePath(rawSrc.trim())
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
+  if (!cleaned) return [];
+
+  const candidates = new Set<string>();
+  candidates.add(cleaned);
+  if (!cleaned.startsWith('public/')) {
+    candidates.add(`public/${cleaned}`);
+  } else {
+    candidates.add(cleaned.slice('public/'.length));
+  }
+  if (!cleaned.startsWith('static/')) {
+    candidates.add(`static/${cleaned}`);
+  }
+  return Array.from(candidates);
+}
+
+async function fetchRepoImageViaApi(
+  owner: string,
+  repo: string,
+  branch: string,
+  candidatePath: string,
+  token: string
+): Promise<string | null> {
+  const encodedPath = encodeRepoPath(candidatePath);
+  const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodedPath}?ref=${branch}`;
+
+  const rawRes = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/vnd.github.raw+json',
+      Authorization: `Bearer ${token.trim()}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
+  });
+
+  if (rawRes.ok) {
+    const contentType = rawRes.headers.get('content-type') || '';
+    if (contentType.includes('text/html') || contentType.includes('application/json')) {
+      return null;
+    }
+    const blob = await rawRes.blob();
+    return URL.createObjectURL(blob);
+  }
+
+  // Files > 1MB return 403 on raw contents endpoint; fall back to Git Blob API
+  if (rawRes.status === 403) {
+    const metaRes = await fetch(url, {
+      method: 'GET',
+      headers: buildHeaders(token),
+    });
+    if (!metaRes.ok) return null;
+    const meta = (await metaRes.json()) as { sha?: string };
+    if (!meta.sha) return null;
+
+    const blobRes = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/git/blobs/${encodeURIComponent(meta.sha)}`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/vnd.github.raw+json',
+          Authorization: `Bearer ${token.trim()}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      }
+    );
+    if (!blobRes.ok) return null;
+    const blob = await blobRes.blob();
+    return URL.createObjectURL(blob);
+  }
+
+  return null;
+}
+
+export function resolveRepoImageUrl(
+  src: string,
+  settings?: GitHubSettings
+): Promise<string | null> {
+  const trimmed = src.trim();
+  if (!trimmed) return Promise.resolve(null);
+  if (!isRepoAssetPath(trimmed)) return Promise.resolve(trimmed);
+
+  const owner = settings?.owner?.trim() || '';
+  const repo = settings?.repo?.trim() || '';
+  const branch = settings?.branch?.trim() || 'main';
+  const token = settings?.token?.trim() || '';
+
+  if (!owner || !repo) {
+    return Promise.resolve(null);
+  }
+
+  const cacheKey = `${owner}/${repo}@${branch}:${token ? 'auth' : 'pub'}::${trimmed}`;
+  const cached = resolvedRepoImageCache.get(cacheKey);
+  if (cached) return cached;
+
+  const task = (async (): Promise<string | null> => {
+    const candidates = buildCandidateRepoPaths(trimmed);
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const encodedBranch = encodeURIComponent(branch);
+
+    for (const candidate of candidates) {
+      if (token) {
+        try {
+          const blobUrl = await fetchRepoImageViaApi(
+            encodedOwner,
+            encodedRepo,
+            encodedBranch,
+            candidate,
+            token
+          );
+          if (blobUrl) return blobUrl;
+        } catch {
+          // Try next candidate
+        }
+      } else {
+        const rawUrl = `https://raw.githubusercontent.com/${encodedOwner}/${encodedRepo}/${encodedBranch}/${encodeRepoPath(candidate)}`;
+        try {
+          const headRes = await fetch(rawUrl, { method: 'GET' });
+          if (headRes.ok) {
+            const contentType = headRes.headers.get('content-type') || '';
+            if (!contentType.includes('text/html')) {
+              return rawUrl;
+            }
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+
+    resolvedRepoImageCache.delete(cacheKey);
+    return null;
+  })();
+
+  resolvedRepoImageCache.set(cacheKey, task);
+  return task;
+}
+
+export async function fetchRepoImageList(
+  settings: GitHubSettings
+): Promise<RepoImageAsset[]> {
+  validateSettings(settings);
+
+  const owner = encodeURIComponent(settings.owner.trim());
+  const repo = encodeURIComponent(settings.repo.trim());
+  const branch = encodeURIComponent(settings.branch.trim() || 'main');
+  const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: buildHeaders(settings.token),
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw await parseGitHubError(
+      response,
+      `Failed to browse image files in ${settings.owner}/${settings.repo}.`
+    );
+  }
+
+  const data = (await response.json()) as {
+    tree?: Array<{ path?: string; type?: string }>;
+  };
+  const entries = Array.isArray(data.tree) ? data.tree : [];
+
+  return entries
+    .filter(
+      (item): item is { path: string; type: string } =>
+        item.type === 'blob' &&
+        typeof item.path === 'string' &&
+        /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(item.path)
+    )
+    .map((item) => ({
+      repoPath: item.path,
+      embedPath: item.path.startsWith('public/')
+        ? `/${item.path.slice('public/'.length)}`
+        : `/${item.path}`,
+    }))
+    .sort((a, b) => a.embedPath.localeCompare(b.embedPath));
+}
+
 

@@ -204,17 +204,45 @@ function escapeHtml(text: string): string {
 export function isSafeUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/') || trimmed.startsWith('#')) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return (
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'mailto:'
-    );
-  } catch {
-    return false;
+  if (trimmed.startsWith('//')) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('#')) {
+    return !/[\s<>"'`]/.test(trimmed);
   }
+  if (/^\.{1,2}\//.test(trimmed)) {
+    return !/[\s<>"'`]/.test(trimmed);
+  }
+
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https' && scheme !== 'mailto') {
+      return false;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      return (
+        parsed.protocol === 'http:' ||
+        parsed.protocol === 'https:' ||
+        parsed.protocol === 'mailto:'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  // Allow relative file/asset paths from the target blog repository (e.g. "images/weave.jpg", "public/assets/hero.png")
+  return !/[\s<>"'`]/.test(trimmed);
+}
+
+export function normalizeImageInput(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/ /g, '%20');
+}
+
+export function isRepoAssetPath(src: string): boolean {
+  const trimmed = src.trim();
+  if (!trimmed || !isSafeUrl(trimmed)) return false;
+  if (trimmed.startsWith('#')) return false;
+  return !/^(?:https?:|mailto:|data:|blob:)/i.test(trimmed);
 }
 
 export function isSafeHexColor(color: string): boolean {
@@ -1094,7 +1122,8 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
   }
 
   if (tag === 'img') {
-    const src = el.getAttribute('src')?.trim() ?? '';
+    const src =
+      (el.getAttribute('data-repo-src') || el.getAttribute('src'))?.trim() ?? '';
     const alt = el.getAttribute('alt')?.trim() ?? '';
     return src && isSafeUrl(src) ? `![${alt}](${src})` : '';
   }
@@ -1587,8 +1616,8 @@ export function applyRawMarkdownFormat(
 
   if (action === 'image') {
     const alt = (options?.label?.trim() || selected || 'Image description').trim();
-    const url = (options?.url?.trim() || 'https://').trim();
-    const inserted = `![${alt}](${url})`;
+    const url = options?.url ? normalizeImageInput(options.url) : 'https://';
+    const inserted = `![${alt}](${url || 'https://'})`;
     const nextValue =
       value.slice(0, selectionStart) + inserted + value.slice(selectionEnd);
     return {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import katex from 'katex';
 import {
   AlertCircle,
@@ -8,11 +8,14 @@ import {
   Lightbulb,
   OctagonAlert,
 } from 'lucide-react';
+import { GitHubSettings } from '../types/blog';
+import { resolveRepoImageUrl } from '../utils/github';
 import {
   calculateReadingStats,
   extractPostHeadingsAndToc,
   InlineToken,
   isAllowedIframeSrc,
+  isRepoAssetPath,
   isSafeUrl,
   MarkdownBlock,
   MarkdownListItem,
@@ -30,6 +33,7 @@ interface MarkdownPreviewProps {
   categoryTags: string;
   summary: string;
   content: string;
+  githubSettings?: GitHubSettings;
 }
 
 const alignClass = (align?: TextAlign): string => {
@@ -43,14 +47,70 @@ const PreviewImage: React.FC<{
   src: string;
   alt: string;
   align?: TextAlign;
-}> = ({ src, alt, align }) => {
+  githubSettings?: GitHubSettings;
+}> = ({ src, alt, align, githubSettings }) => {
+  const isRepoPath = isRepoAssetPath(src);
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() =>
+    isRepoPath ? null : src
+  );
+  const [resolving, setResolving] = useState<boolean>(isRepoPath);
   const [failed, setFailed] = useState(false);
 
-  if (!src || !isSafeUrl(src) || failed) {
+  useEffect(() => {
+    setFailed(false);
+    if (!src || !isSafeUrl(src)) {
+      setResolvedSrc(null);
+      setResolving(false);
+      return;
+    }
+    if (!isRepoAssetPath(src)) {
+      setResolvedSrc(src);
+      setResolving(false);
+      return;
+    }
+
+    let cancelled = false;
+    setResolving(true);
+    setResolvedSrc(null);
+
+    void resolveRepoImageUrl(src, githubSettings).then((nextUrl) => {
+      if (cancelled) return;
+      setResolvedSrc(nextUrl);
+      setResolving(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    src,
+    githubSettings?.owner,
+    githubSettings?.repo,
+    githubSettings?.branch,
+    githubSettings?.token,
+  ]);
+
+  if (!src || !isSafeUrl(src) || failed || (!resolving && !resolvedSrc)) {
+    const repoLabel = githubSettings?.repo?.trim() || 'Project_Fibre_Blog';
     return (
-      <div className="my-5 flex items-center justify-center gap-2 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] px-4 py-8 text-xs text-[#71717A]">
-        <ImageOff className="h-4 w-4 shrink-0" />
-        <span>{alt || 'Image preview unavailable'}</span>
+      <div className="my-5 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] px-4 py-6 text-center text-xs text-[#71717A]">
+        <div className="flex items-center gap-2 font-medium text-[#52525B]">
+          <ImageOff className="h-4 w-4 shrink-0" />
+          <span>{alt && alt !== 'Image' ? alt : 'Image preview unavailable'}</span>
+        </div>
+        {isRepoPath && (
+          <span className="font-mono text-[11px] text-[#71717A]">
+            {src} (resolves from {repoLabel})
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  if (resolving || !resolvedSrc) {
+    return (
+      <div className="my-5 flex items-center justify-center gap-2 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-6 text-xs text-[#71717A]">
+        <span className="font-mono text-[11px]">Loading {src}...</span>
       </div>
     );
   }
@@ -61,7 +121,7 @@ const PreviewImage: React.FC<{
   return (
     <figure className="my-5">
       <img
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
@@ -92,12 +152,13 @@ function renderMathHtml(formula: string, displayMode: boolean): string {
 
 function renderInlineTokens(
   tokens: InlineToken[],
-  inheritColor = false
+  inheritColor = false,
+  githubSettings?: GitHubSettings
 ): React.ReactNode {
   return tokens.map((token, idx) => {
     const childInheritColor = inheritColor || token.type === 'color';
     const inner = token.children
-      ? renderInlineTokens(token.children, childInheritColor)
+      ? renderInlineTokens(token.children, childInheritColor, githubSettings)
       : token.text;
 
     switch (token.type) {
@@ -166,6 +227,7 @@ function renderInlineTokens(
             key={idx}
             src={token.src || ''}
             alt={token.alt || ''}
+            githubSettings={githubSettings}
           />
         );
       case 'link':
@@ -190,7 +252,8 @@ function renderListBlock(
   list: { type: 'ul' | 'ol'; items: MarkdownListItem[] },
   key: React.Key,
   depth = 0,
-  effectiveAlign?: TextAlign
+  effectiveAlign?: TextAlign,
+  githubSettings?: GitHubSettings
 ): React.ReactNode {
   const alignmentCls = alignClass(effectiveAlign);
   const isCenteredOrRight = Boolean(effectiveAlign && effectiveAlign !== 'left');
@@ -213,9 +276,9 @@ function renderListBlock(
       <ul key={key} className={`${markerCls} ${spacingCls}`}>
         {list.items.map((item, itemIdx) => (
           <li key={itemIdx}>
-            {renderInlineTokens(item.tokens)}
+            {renderInlineTokens(item.tokens, false, githubSettings)}
             {item.children?.map((child, childIdx) =>
-              renderListBlock(child, childIdx, depth + 1, effectiveAlign)
+              renderListBlock(child, childIdx, depth + 1, effectiveAlign, githubSettings)
             )}
           </li>
         ))}
@@ -240,9 +303,9 @@ function renderListBlock(
     <ol key={key} className={`${markerCls} ${spacingCls}`}>
       {list.items.map((item, itemIdx) => (
         <li key={itemIdx}>
-          {renderInlineTokens(item.tokens)}
+          {renderInlineTokens(item.tokens, false, githubSettings)}
           {item.children?.map((child, childIdx) =>
-            renderListBlock(child, childIdx, depth + 1, effectiveAlign)
+            renderListBlock(child, childIdx, depth + 1, effectiveAlign, githubSettings)
           )}
         </li>
       ))}
@@ -254,7 +317,8 @@ function renderBlock(
   block: MarkdownBlock,
   index: number,
   headingIds: WeakMap<MarkdownBlock, string>,
-  inheritedAlign?: TextAlign
+  inheritedAlign?: TextAlign,
+  githubSettings?: GitHubSettings
 ): React.ReactNode {
   const effectiveAlign =
     block.type === 'aligned' ? block.align : ('align' in block ? block.align : undefined) ?? inheritedAlign;
@@ -273,7 +337,13 @@ function renderBlock(
           }}
         >
           {block.blocks.map((inner, innerIdx) =>
-            renderBlock(inner, innerIdx, headingIds, block.align ?? inheritedAlign)
+            renderBlock(
+              inner,
+              innerIdx,
+              headingIds,
+              block.align ?? inheritedAlign,
+              githubSettings
+            )
           )}
         </div>
       );
@@ -293,7 +363,7 @@ function renderBlock(
             style={headingStyle}
             className={`mt-8 mb-3 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
           >
-            {renderInlineTokens(block.tokens)}
+            {renderInlineTokens(block.tokens, false, githubSettings)}
           </h2>
         );
       }
@@ -305,7 +375,7 @@ function renderBlock(
             style={headingStyle}
             className={`mt-7 mb-2.5 scroll-mt-24 font-serif text-xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
           >
-            {renderInlineTokens(block.tokens)}
+            {renderInlineTokens(block.tokens, false, githubSettings)}
           </h2>
         );
       }
@@ -316,7 +386,7 @@ function renderBlock(
           style={headingStyle}
           className={`mt-6 mb-2 scroll-mt-24 font-serif text-lg font-semibold text-[#18181B] ${alignmentCls}`}
         >
-          {renderInlineTokens(block.tokens)}
+          {renderInlineTokens(block.tokens, false, githubSettings)}
         </h3>
       );
     }
@@ -334,7 +404,7 @@ function renderBlock(
           style={paraStyle}
           className={`mb-4 text-[15.5px] leading-[1.75] text-[#27272A] ${alignmentCls}`}
         >
-          {renderInlineTokens(block.tokens)}
+          {renderInlineTokens(block.tokens, false, githubSettings)}
         </p>
       );
     }
@@ -346,7 +416,7 @@ function renderBlock(
         >
           {block.lines.map((line, lineIdx) => (
             <p key={lineIdx} className={lineIdx > 0 ? 'mt-2' : ''}>
-              {renderInlineTokens(line)}
+              {renderInlineTokens(line, false, githubSettings)}
             </p>
           ))}
         </blockquote>
@@ -399,7 +469,7 @@ function renderBlock(
           </div>
           {block.lines.map((line, lineIdx) => (
             <p key={lineIdx} className={lineIdx > 0 ? 'mt-2' : ''}>
-              {renderInlineTokens(line, true)}
+              {renderInlineTokens(line, true, githubSettings)}
             </p>
           ))}
         </aside>
@@ -407,7 +477,7 @@ function renderBlock(
     }
     case 'ul':
     case 'ol':
-      return renderListBlock(block, index, 0, effectiveAlign);
+      return renderListBlock(block, index, 0, effectiveAlign, githubSettings);
     case 'codeblock':
       return (
         <pre
@@ -434,6 +504,7 @@ function renderBlock(
           src={block.src}
           alt={block.alt}
           align={effectiveAlign}
+          githubSettings={githubSettings}
         />
       );
     case 'video':
@@ -487,6 +558,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   categoryTags,
   summary,
   content,
+  githubSettings,
 }) => {
   const blocks = parseMarkdownBlocks(content);
   const { headingIds, h2Items, hasTocMarker } = extractPostHeadingsAndToc(blocks);
@@ -588,7 +660,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         )}
 
         {blocks.length > 0 ? (
-          blocks.map((block, idx) => renderBlock(block, idx, headingIds))
+          blocks.map((block, idx) =>
+            renderBlock(block, idx, headingIds, undefined, githubSettings)
+          )
         ) : (
           <p className="text-[15px] italic text-[#A1A1AA]">
             Start writing in the editor to see your formatted Project Fibre article preview here.

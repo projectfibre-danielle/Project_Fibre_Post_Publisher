@@ -1229,6 +1229,7 @@ export default function App() {
                 editorMode={editorMode}
                 onEditorModeChange={setEditorMode}
                 syncVersion={syncVersion}
+                githubSettings={settings}
               />
             </section>
           )}
@@ -1262,6 +1263,7 @@ export default function App() {
                 categoryTags={draft.categoryTags}
                 summary={draft.summary}
                 content={draft.content}
+                githubSettings={settings}
               />
             </aside>
           )}

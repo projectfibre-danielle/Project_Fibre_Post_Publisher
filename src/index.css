@@ -8,6 +8,11 @@
 }
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5.5rem;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #FAFAFA;
@@ -226,5 +231,17 @@
   background-color: #FAFAFA;
   font-size: 0.8125rem;
   color: #3F3F46;
+  user-select: all;
+}
+
+.rich-editor-surface [data-toc-marker="true"] {
+  margin: 1rem 0;
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.5rem;
+  border: 1px dashed #e8b4c8;
+  background-color: #fdf9fb;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #2d1f3d;
   user-select: all;
 }

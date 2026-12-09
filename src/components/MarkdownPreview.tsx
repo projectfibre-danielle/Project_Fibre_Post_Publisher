@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   calculateReadingStats,
+  extractPostHeadingsAndToc,
   InlineToken,
   isAllowedIframeSrc,
   isSafeUrl,
@@ -252,6 +253,7 @@ function renderListBlock(
 function renderBlock(
   block: MarkdownBlock,
   index: number,
+  headingIds: WeakMap<MarkdownBlock, string>,
   inheritedAlign?: TextAlign
 ): React.ReactNode {
   const effectiveAlign =
@@ -271,7 +273,7 @@ function renderBlock(
           }}
         >
           {block.blocks.map((inner, innerIdx) =>
-            renderBlock(inner, innerIdx, block.align ?? inheritedAlign)
+            renderBlock(inner, innerIdx, headingIds, block.align ?? inheritedAlign)
           )}
         </div>
       );
@@ -283,12 +285,13 @@ function renderBlock(
               ...(block.textIndent ? { textIndent: block.textIndent } : {}),
             }
           : undefined;
+      const headingId = headingIds.get(block);
       if (block.level === 1) {
         return (
           <h2
             key={index}
             style={headingStyle}
-            className={`mt-8 mb-3 font-serif text-2xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
+            className={`mt-8 mb-3 scroll-mt-24 font-serif text-2xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
           >
             {renderInlineTokens(block.tokens)}
           </h2>
@@ -296,23 +299,25 @@ function renderBlock(
       }
       if (block.level === 2) {
         return (
-          <h3
+          <h2
             key={index}
+            id={headingId}
             style={headingStyle}
-            className={`mt-7 mb-2.5 font-serif text-xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
+            className={`mt-7 mb-2.5 scroll-mt-24 font-serif text-xl font-semibold tracking-tight text-[#18181B] ${alignmentCls}`}
           >
             {renderInlineTokens(block.tokens)}
-          </h3>
+          </h2>
         );
       }
       return (
-        <h4
+        <h3
           key={index}
+          id={headingId}
           style={headingStyle}
-          className={`mt-6 mb-2 font-serif text-lg font-semibold text-[#18181B] ${alignmentCls}`}
+          className={`mt-6 mb-2 scroll-mt-24 font-serif text-lg font-semibold text-[#18181B] ${alignmentCls}`}
         >
           {renderInlineTokens(block.tokens)}
-        </h4>
+        </h3>
       );
     }
     case 'paragraph': {
@@ -468,6 +473,8 @@ function renderBlock(
       );
     case 'hr':
       return <hr key={index} className="my-7 border-t border-[#E4E4E7]" />;
+    case 'toc':
+      return null;
   }
 }
 
@@ -482,10 +489,25 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   content,
 }) => {
   const blocks = parseMarkdownBlocks(content);
+  const { headingIds, h2Items, hasTocMarker } = extractPostHeadingsAndToc(blocks);
+  const showToc = (h2Items.length >= 3 || hasTocMarker) && h2Items.length > 0;
   const { tags } = parseTagsInput(categoryTags);
   const { words, minutes } = calculateReadingStats(content);
   const resolvedSlug = slugify(slug.trim() || title.trim());
   const displayPublishedDate = publishedDate || date || 'Undated';
+
+  const handleTocLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    targetId: string
+  ) => {
+    const targetEl = document.getElementById(targetId);
+    if (!targetEl) return;
+    e.preventDefault();
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', `#${targetId}`);
+    }
+  };
 
   return (
     <article className="mx-auto max-w-[68ch] px-1 py-2">
@@ -532,8 +554,41 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       </header>
 
       <div className="pt-6">
+        {showToc && (
+          <nav
+            aria-label="In This Guide"
+            className="mb-7 rounded-xl border border-[#e8b4c8]/75 bg-[#fdf9fb] px-5 py-4"
+          >
+            <div className="mb-3 flex items-center gap-2 border-b border-[#e8b4c8]/45 pb-2.5">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-[#e8b4c8] ring-2 ring-[#2d1f3d]/15"
+              />
+              <span className="font-serif text-[15px] font-semibold tracking-tight text-[#2d1f3d]">
+                In This Guide
+              </span>
+            </div>
+            <ol className="space-y-1.5 text-[14.5px] leading-snug">
+              {h2Items.map((item, idx) => (
+                <li key={item.id} className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-[11px] font-medium text-[#8b5e75] tabular-nums">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <a
+                    href={`#${item.id}`}
+                    onClick={(e) => handleTocLinkClick(e, item.id)}
+                    className="text-[#2d1f3d]/90 underline decoration-[#e8b4c8] decoration-1 underline-offset-4 transition-colors hover:text-[#2d1f3d] hover:decoration-[#2d1f3d]"
+                  >
+                    {item.text}
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        )}
+
         {blocks.length > 0 ? (
-          blocks.map((block, idx) => renderBlock(block, idx))
+          blocks.map((block, idx) => renderBlock(block, idx, headingIds))
         ) : (
           <p className="text-[15px] italic text-[#A1A1AA]">
             Start writing in the editor to see your formatted Project Fibre article preview here.

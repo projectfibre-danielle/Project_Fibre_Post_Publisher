@@ -106,7 +106,92 @@ export type MarkdownBlock =
       textIndent?: string;
       blocks: MarkdownBlock[];
     }
-  | { type: 'hr' };
+  | { type: 'hr' }
+  | { type: 'toc'; rawMarker: string };
+
+export function extractInlinePlainText(tokens: InlineToken[]): string {
+  return tokens
+    .map((tok) => {
+      if (tok.type === 'br') return ' ';
+      if (tok.type === 'image') return '';
+      if (tok.children && tok.children.length > 0) {
+        return extractInlinePlainText(tok.children);
+      }
+      return tok.text;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function slugifyHeadingId(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export interface TocHeadingItem {
+  id: string;
+  text: string;
+  level: 2 | 3;
+}
+
+export function extractPostHeadingsAndToc(blocks: MarkdownBlock[]): {
+  headingIds: WeakMap<MarkdownBlock, string>;
+  h2Items: TocHeadingItem[];
+  hasTocMarker: boolean;
+} {
+  const headingIds = new WeakMap<MarkdownBlock, string>();
+  const h2Items: TocHeadingItem[] = [];
+  const usedIds = new Set<string>();
+  let hasTocMarker = false;
+  let fallbackCounter = 0;
+
+  const nextUniqueId = (rawText: string): string => {
+    fallbackCounter += 1;
+    const base = slugifyHeadingId(rawText) || `section-${fallbackCounter}`;
+    let candidate = base;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  const walk = (list: MarkdownBlock[]) => {
+    for (const block of list) {
+      if (block.type === 'toc') {
+        hasTocMarker = true;
+        continue;
+      }
+      if (block.type === 'aligned') {
+        walk(block.blocks);
+        continue;
+      }
+      if (block.type === 'heading' && (block.level === 2 || block.level === 3)) {
+        const plainText = extractInlinePlainText(block.tokens);
+        const id = nextUniqueId(plainText);
+        headingIds.set(block, id);
+        if (block.level === 2) {
+          h2Items.push({
+            id,
+            text: plainText || id,
+            level: 2,
+          });
+        }
+      }
+    }
+  };
+
+  walk(blocks);
+  return { headingIds, h2Items, hasTocMarker };
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -769,6 +854,13 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       }
     }
 
+    // Table of Contents marker ([toc] or <!-- toc -->)
+    if (/^(?:\[toc\]|<!--\s*toc\s*-->)$/i.test(trimmed)) {
+      blocks.push({ type: 'toc', rawMarker: trimmed });
+      i++;
+      continue;
+    }
+
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push({ type: 'hr' });
@@ -838,7 +930,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<iframe\s|<video\s|<(?:div|p)\s+[^>]+>|-{3,}$|\*{3,}$)/.test(
+      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<iframe\s|<video\s|<(?:div|p)\s+[^>]+>|\[toc\]$|<!--\s*toc\s*-->$|-{3,}$|\*{3,}$)/i.test(
         lines[i].trim()
       )
     ) {
@@ -975,6 +1067,8 @@ function blocksToHtml(
           });
         case 'hr':
           return '<hr />';
+        case 'toc':
+          return `<div data-toc-marker="true" data-toc-raw="${escapeHtml(block.rawMarker)}" contenteditable="false">Table of Contents (${escapeHtml(block.rawMarker)})</div>`;
       }
     })
     .join('');
@@ -1193,6 +1287,10 @@ function serializeBlockNode(node: Node): string {
   const tag = el.tagName.toLowerCase();
 
   if (tag === 'hr') return '---';
+
+  if (tag === 'div' && el.getAttribute('data-toc-marker') === 'true') {
+    return el.getAttribute('data-toc-raw') || '[toc]';
+  }
 
   if (tag === 'figure' && el.getAttribute('data-video-embed') === 'true') {
     const kind = el.getAttribute('data-video-kind') === 'iframe' ? 'iframe' : 'video';
@@ -2126,6 +2224,7 @@ export function calculateReadingStats(markdown: string): {
 } {
   const plain = markdown
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[toc\]/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/[#>*_`[\]()$-]/g, ' ')
     .trim();

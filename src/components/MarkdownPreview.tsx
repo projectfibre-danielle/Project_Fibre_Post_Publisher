@@ -318,11 +318,14 @@ function renderBlock(
   index: number,
   headingIds: WeakMap<MarkdownBlock, string>,
   inheritedAlign?: TextAlign,
-  githubSettings?: GitHubSettings
+  githubSettings?: GitHubSettings,
+  quoteContext?: { inheritColor?: boolean }
 ): React.ReactNode {
   const effectiveAlign =
     block.type === 'aligned' ? block.align : ('align' in block ? block.align : undefined) ?? inheritedAlign;
   const alignmentCls = alignClass(effectiveAlign);
+  const inQuote = Boolean(quoteContext);
+  const inheritColor = Boolean(quoteContext?.inheritColor);
 
   switch (block.type) {
     case 'aligned':
@@ -342,7 +345,8 @@ function renderBlock(
               innerIdx,
               headingIds,
               block.align ?? inheritedAlign,
-              githubSettings
+              githubSettings,
+              quoteContext
             )
           )}
         </div>
@@ -398,6 +402,17 @@ function renderBlock(
               ...(block.textIndent ? { textIndent: block.textIndent } : {}),
             }
           : undefined;
+      if (inQuote) {
+        return (
+          <p
+            key={index}
+            style={paraStyle}
+            className={`${index > 0 ? 'mt-2 ' : ''}${alignmentCls}`}
+          >
+            {renderInlineTokens(block.tokens, inheritColor, githubSettings)}
+          </p>
+        );
+      }
       return (
         <p
           key={index}
@@ -414,11 +429,11 @@ function renderBlock(
           key={index}
           className={`my-5 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5]/70 px-5 py-4 font-serif text-[16px] italic leading-[1.65] text-[#3F3F46] ${alignmentCls}`}
         >
-          {block.lines.map((line, lineIdx) => (
-            <p key={lineIdx} className={lineIdx > 0 ? 'mt-2' : ''}>
-              {renderInlineTokens(line, false, githubSettings)}
-            </p>
-          ))}
+          {block.blocks.map((inner, innerIdx) =>
+            renderBlock(inner, innerIdx, headingIds, effectiveAlign, githubSettings, {
+              inheritColor: false,
+            })
+          )}
         </blockquote>
       );
     case 'callout': {
@@ -467,11 +482,11 @@ function renderBlock(
             {config.icon}
             <span>{config.label}</span>
           </div>
-          {block.lines.map((line, lineIdx) => (
-            <p key={lineIdx} className={lineIdx > 0 ? 'mt-2' : ''}>
-              {renderInlineTokens(line, true, githubSettings)}
-            </p>
-          ))}
+          {block.blocks.map((inner, innerIdx) =>
+            renderBlock(inner, innerIdx, headingIds, effectiveAlign, githubSettings, {
+              inheritColor: true,
+            })
+          )}
         </aside>
       );
     }

@@ -144,13 +144,15 @@ function sanitizePastedHtml(html: string): string {
     if (tag === 'p' || tag === 'div') {
       const pad = el.style?.paddingLeft;
       const textIndent = el.style?.textIndent;
-      const align = el.style?.textAlign;
+      const rawAlign = (el.style?.textAlign || el.getAttribute('align') || '')
+        .trim()
+        .toLowerCase();
       if (pad && parseIndentRem(pad) > 0) cleanEl.style.paddingLeft = pad;
       if (textIndent && parseIndentRem(textIndent) > 0) {
         cleanEl.style.textIndent = textIndent;
       }
-      if (align === 'left' || align === 'center' || align === 'right') {
-        cleanEl.style.textAlign = align;
+      if (rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right') {
+        cleanEl.style.textAlign = rawAlign;
       }
     }
 
@@ -491,6 +493,159 @@ function toggleSmallInRichSelection(root: HTMLElement): void {
   sel.addRange(r);
 }
 
+function applyAlignmentInRichEditor(
+  root: HTMLElement,
+  targetAlign: 'left' | 'center' | 'right'
+): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer)) return;
+
+  const isLeafAlignBlock = (el: HTMLElement): boolean => {
+    if (el === root || !root.contains(el)) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'li') {
+      return true;
+    }
+    if (tag === 'p' || tag === 'div') {
+      return !el.querySelector(
+        'p, div, h1, h2, h3, ul, ol, blockquote, pre, hr, figure'
+      );
+    }
+    return false;
+  };
+
+  const findLeafBlock = (node: Node | null): HTMLElement | null => {
+    let cur: Node | null = node;
+    while (cur && cur !== root) {
+      if (cur instanceof HTMLElement && isLeafAlignBlock(cur)) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+
+  const collectTargetBlocks = (): HTMLElement[] => {
+    // Handle direct element selection on <img> inside a blockquote or root
+    if (
+      !range.collapsed &&
+      range.startContainer === range.endContainer &&
+      range.endOffset - range.startOffset === 1
+    ) {
+      const selectedNode = range.startContainer.childNodes[range.startOffset];
+      if (
+        selectedNode instanceof HTMLElement &&
+        selectedNode.tagName.toLowerCase() === 'img'
+      ) {
+        const leaf = findLeafBlock(selectedNode);
+        if (leaf) return [leaf];
+        const parent = selectedNode.parentElement;
+        if (
+          parent &&
+          (parent === root || parent.tagName.toLowerCase() === 'blockquote')
+        ) {
+          const wrapperP = document.createElement('p');
+          parent.insertBefore(wrapperP, selectedNode);
+          wrapperP.appendChild(selectedNode);
+          const nextRange = document.createRange();
+          nextRange.selectNode(selectedNode);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+          return [wrapperP];
+        }
+      }
+    }
+
+    const found: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    const addBlock = (el: HTMLElement | null) => {
+      if (el && !seen.has(el)) {
+        seen.add(el);
+        found.push(el);
+      }
+    };
+
+    if (range.collapsed) {
+      const directLeaf = findLeafBlock(range.startContainer);
+      if (directLeaf) {
+        addBlock(directLeaf);
+        return found;
+      }
+    }
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let current = walker.nextNode();
+    while (current) {
+      const el = current as HTMLElement;
+      if (isLeafAlignBlock(el) && range.intersectsNode(el)) {
+        addBlock(el);
+      }
+      current = walker.nextNode();
+    }
+
+    if (found.length === 0) {
+      const anchorLeaf = findLeafBlock(range.startContainer);
+      addBlock(anchorLeaf);
+    }
+
+    // If caret is directly on an inline node/img inside root or blockquote without a <p>, wrap it
+    if (found.length === 0) {
+      const anchorNode = range.startContainer;
+      const anchorEl =
+        anchorNode instanceof Element ? anchorNode : anchorNode.parentElement;
+      const container =
+        anchorEl?.closest('blockquote') ||
+        (anchorNode === root || anchorEl === root ? root : null);
+      if (container) {
+        let topInline: Node | null = anchorNode;
+        while (topInline && topInline.parentNode !== container) {
+          topInline = topInline.parentNode;
+        }
+        if (
+          topInline &&
+          (topInline.nodeType === Node.TEXT_NODE ||
+            (topInline.nodeType === Node.ELEMENT_NODE &&
+              !['p', 'div', 'h1', 'h2', 'h3', 'ul', 'ol', 'blockquote', 'pre', 'hr', 'figure'].includes(
+                (topInline as HTMLElement).tagName.toLowerCase()
+              )))
+        ) {
+          const p = document.createElement('p');
+          container.insertBefore(p, topInline);
+          p.appendChild(topInline);
+          addBlock(p);
+        }
+      }
+    }
+
+    return found;
+  };
+
+  const targetBlocks = collectTargetBlocks();
+  if (targetBlocks.length === 0) return;
+
+  const allAlreadyTarget =
+    targetAlign !== 'left' &&
+    targetBlocks.every(
+      (block) =>
+        (block.style.textAlign || block.getAttribute('align') || '').toLowerCase() ===
+        targetAlign
+    );
+
+  for (const block of targetBlocks) {
+    block.removeAttribute('align');
+    if (targetAlign === 'left' || allAlreadyTarget) {
+      block.style.removeProperty('text-align');
+      if (!block.getAttribute('style')?.trim()) {
+        block.removeAttribute('style');
+      }
+    } else {
+      block.style.textAlign = targetAlign;
+    }
+  }
+}
+
 function hydrateRepoImagesInRichEditor(
   root: HTMLElement | null,
   settings?: GitHubSettings
@@ -797,13 +952,13 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         break;
       }
       case 'alignLeft':
-        document.execCommand('justifyLeft', false);
+        applyAlignmentInRichEditor(richRef.current, 'left');
         break;
       case 'alignCenter':
-        document.execCommand('justifyCenter', false);
+        applyAlignmentInRichEditor(richRef.current, 'center');
         break;
       case 'alignRight':
-        document.execCommand('justifyRight', false);
+        applyAlignmentInRichEditor(richRef.current, 'right');
         break;
       case 'hr': {
         const frag = document.createDocumentFragment();

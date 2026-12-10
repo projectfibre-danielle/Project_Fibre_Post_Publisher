@@ -209,6 +209,20 @@
   border: 1px solid #E4E4E7;
 }
 
+.rich-editor-surface [style*="text-align: center"] img,
+.rich-editor-surface [style*="text-align:center"] img,
+.rich-editor-surface [align="center"] img {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.rich-editor-surface [style*="text-align: right"] img,
+.rich-editor-surface [style*="text-align:right"] img,
+.rich-editor-surface [align="right"] img {
+  margin-left: auto;
+  margin-right: 0;
+}
+
 .rich-editor-surface u {
   text-decoration: underline;
   text-underline-offset: 3px;

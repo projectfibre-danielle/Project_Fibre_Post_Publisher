@@ -85,8 +85,8 @@ export type MarkdownBlock =
       paddingLeft?: string;
       textIndent?: string;
     }
-  | { type: 'blockquote'; lines: InlineToken[][] }
-  | { type: 'callout'; kind: CalloutKind; lines: InlineToken[][] }
+  | { type: 'blockquote'; blocks: MarkdownBlock[] }
+  | { type: 'callout'; kind: CalloutKind; blocks: MarkdownBlock[] }
   | { type: 'ul'; items: MarkdownListItem[] }
   | { type: 'ol'; items: MarkdownListItem[] }
   | { type: 'codeblock'; lang: string; code: string }
@@ -199,6 +199,15 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function unescapeHtmlEntities(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }
 
 export function isSafeUrl(url: string): boolean {
@@ -403,8 +412,9 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
   // 12. **bold**
   // 13. _italic_ (primary italic syntax, safe against snake_case identifiers)
   // 14. *italic* (fallback for legacy posts)
+  // 15. <img ... /> (inline HTML image tags)
   const pattern =
-    /(<br\s*\/?>|<span\s+style=["']([^"']+)["']\s*>|<small\b[^>]*>([\s\S]*?)<\/small>|<u>([\s\S]*?)<\/u>|<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)>([\s\S]*?)<\/(?:em|i)>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*)))/gi;
+    /(<br\s*\/?>|<span\s+style=["']([^"']+)["']\s*>|<small\b[^>]*>([\s\S]*?)<\/small>|<u>([\s\S]*?)<\/u>|<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)>([\s\S]*?)<\/(?:em|i)>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*))|<img\s+([^>]+?)\/?>)/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -553,6 +563,15 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
         type: 'italic',
         text: inner,
         children: parseInlineMarkdown(inner, depth + 1),
+      });
+    } else if (match[18] !== undefined) {
+      const src = unescapeHtmlEntities(getAttr(match[18], 'src') ?? '').trim();
+      const alt = unescapeHtmlEntities(getAttr(match[18], 'alt') ?? '');
+      tokens.push({
+        type: 'image',
+        text: alt,
+        alt,
+        src: isSafeUrl(src) ? src : '',
       });
     }
 
@@ -756,7 +775,10 @@ function findMatchingClosingTag(
   };
 }
 
-export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
+export function parseMarkdownBlocks(
+  markdown: string,
+  options?: { singleLineParagraphs?: boolean }
+): MarkdownBlock[] {
   const normalized = markdown.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const blocks: MarkdownBlock[] = [];
@@ -767,6 +789,12 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     const trimmed = line.trim();
 
     if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Ignore stray unmatched closing wrapper tags
+    if (/^<\/(?:div|p)>$/i.test(trimmed)) {
       i++;
       continue;
     }
@@ -816,7 +844,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Styled wrapper <div style="text-align: ...; padding-left: ..."> or <p style="...">
+    // Styled wrapper <div style="text-align: ...; padding-left: ..."> or <p align="...">
     const styledOpenMatch = /^<(div|p)\s+([^>]+)>(.*)$/i.exec(trimmed);
     if (styledOpenMatch) {
       const tagName = styledOpenMatch[1].toLowerCase() as 'div' | 'p';
@@ -828,7 +856,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
           tagName,
           styledOpenMatch[3] ?? ''
         );
-        const innerBlocks = parseMarkdownBlocks(innerMarkdown);
+        const innerBlocks = parseMarkdownBlocks(innerMarkdown, options);
         if (innerBlocks.length > 0) {
           blocks.push({
             type: 'aligned',
@@ -862,6 +890,22 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       const title = getAttr(videoMatch[1], 'title') ?? 'Embedded video';
       if (isSafeUrl(src)) {
         blocks.push({ type: 'video', kind: 'video', src, title });
+        i++;
+        continue;
+      }
+    }
+
+    // Standalone HTML image block <img src="..." alt="..." />
+    const htmlImageBlockMatch = /^<img\s+([^>]+?)\/?>$/i.exec(trimmed);
+    if (htmlImageBlockMatch) {
+      const src = unescapeHtmlEntities(getAttr(htmlImageBlockMatch[1], 'src') ?? '').trim();
+      const alt = unescapeHtmlEntities(getAttr(htmlImageBlockMatch[1], 'alt') ?? '');
+      if (src && isSafeUrl(src)) {
+        blocks.push({
+          type: 'image',
+          alt,
+          src,
+        });
         i++;
         continue;
       }
@@ -923,24 +967,29 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       if (calloutMatch) {
         const kind = calloutMatch[1].toLowerCase() as CalloutKind;
         const remainder = calloutMatch[2]?.trim() ?? '';
-        const bodyStrings = [
+        const bodyLines = [
           ...(remainder ? [remainder] : []),
-          ...rawQuoteLines.slice(1).map((l) => l.trim()),
-        ].filter(Boolean);
-        const calloutLines =
-          bodyStrings.length > 0
-            ? bodyStrings.map((line) => parseInlineMarkdown(line))
-            : [[{ type: 'text' as const, text: '' }]];
-        blocks.push({ type: 'callout', kind, lines: calloutLines });
+          ...rawQuoteLines.slice(1),
+        ];
+        const innerBlocks = parseMarkdownBlocks(bodyLines.join('\n'), {
+          singleLineParagraphs: true,
+        });
+        blocks.push({
+          type: 'callout',
+          kind,
+          blocks:
+            innerBlocks.length > 0
+              ? innerBlocks
+              : [{ type: 'paragraph', tokens: [{ type: 'text', text: '' }] }],
+        });
         continue;
       }
 
-      const quoteLines = rawQuoteLines
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((line) => parseInlineMarkdown(line));
-      if (quoteLines.length > 0) {
-        blocks.push({ type: 'blockquote', lines: quoteLines });
+      const innerBlocks = parseMarkdownBlocks(rawQuoteLines.join('\n'), {
+        singleLineParagraphs: true,
+      });
+      if (innerBlocks.length > 0) {
+        blocks.push({ type: 'blockquote', blocks: innerBlocks });
       }
       continue;
     }
@@ -958,12 +1007,13 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<iframe\s|<video\s|<(?:div|p)\s+[^>]+>|\[toc\]$|<!--\s*toc\s*-->$|-{3,}$|\*{3,}$)/i.test(
+      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<img\s+[^>]+?\/?>$|<iframe\s|<video\s|<(?:div|p)\s+[^>]+>|<\/(?:div|p)>$|\[toc\]$|<!--\s*toc\s*-->$|-{3,}$|\*{3,}$)/i.test(
         lines[i].trim()
       )
     ) {
       paraLines.push(lines[i].trim());
       i++;
+      if (options?.singleLineParagraphs) break;
     }
     if (paraLines.length > 0) {
       blocks.push({
@@ -1060,13 +1110,9 @@ function blocksToHtml(
         case 'paragraph':
           return `<p${styleAttr}>${inlineTokensToHtml(block.tokens)}</p>`;
         case 'blockquote':
-          return `<blockquote${styleAttr}>${block.lines
-            .map((line) => `<p>${inlineTokensToHtml(line)}</p>`)
-            .join('')}</blockquote>`;
+          return `<blockquote${styleAttr}>${blocksToHtml(block.blocks)}</blockquote>`;
         case 'callout':
-          return `<blockquote data-callout="${block.kind}"${styleAttr}>${block.lines
-            .map((line) => `<p>${inlineTokensToHtml(line)}</p>`)
-            .join('')}</blockquote>`;
+          return `<blockquote data-callout="${block.kind}"${styleAttr}>${blocksToHtml(block.blocks)}</blockquote>`;
         case 'ul':
           return `<ul${styleAttr}>${listItemsToHtml(block.items)}</ul>`;
         case 'ol':
@@ -1233,15 +1279,60 @@ function getElementTextIndent(el: HTMLElement): string | null {
   return raw;
 }
 
+function parseSingleMarkdownOrHtmlImage(
+  raw: string
+): { alt: string; src: string } | null {
+  let candidate = raw.trim();
+  // Unwrap plain <p>...</p> if present around a single image
+  const plainPMatch = /^<p>([\s\S]*)<\/p>$/i.exec(candidate);
+  if (plainPMatch) {
+    candidate = plainPMatch[1].trim();
+  }
+
+  const mdMatch = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(candidate);
+  if (mdMatch) {
+    const src = mdMatch[2].trim();
+    if (src && isSafeUrl(src)) {
+      return { alt: mdMatch[1], src };
+    }
+    return null;
+  }
+
+  const htmlMatch = /^<img\s+([^>]+?)\/?>$/i.exec(candidate);
+  if (htmlMatch) {
+    const src = unescapeHtmlEntities(getAttr(htmlMatch[1], 'src') ?? '').trim();
+    const alt = unescapeHtmlEntities(getAttr(htmlMatch[1], 'alt') ?? '');
+    if (src && isSafeUrl(src)) {
+      return { alt, src };
+    }
+  }
+  return null;
+}
+
 function wrapStyledMarkdown(
   styles: {
     align?: TextAlign | null;
     paddingLeft?: string | null;
     textIndent?: string | null;
   },
-  content: string
+  content: string,
+  insideBlockquote = false
 ): string {
   if (!content) return '';
+  if (
+    styles.align &&
+    styles.align !== 'left' &&
+    !styles.paddingLeft &&
+    !styles.textIndent
+  ) {
+    const singleImg = parseSingleMarkdownOrHtmlImage(content);
+    if (singleImg) {
+      return `<p align="${styles.align}"><img src="${escapeHtml(singleImg.src)}" alt="${escapeHtml(singleImg.alt)}" /></p>`;
+    }
+    if (insideBlockquote) {
+      return `<div align="${styles.align}">\n\n${content}\n\n</div>`;
+    }
+  }
   const parts: string[] = [];
   if (styles.align && styles.align !== 'left') {
     parts.push(`text-align: ${styles.align}`);
@@ -1306,7 +1397,7 @@ function serializeListNode(listEl: HTMLElement, depth = 0): string {
   return lines.join('\n');
 }
 
-function serializeBlockNode(node: Node): string {
+function serializeBlockNode(node: Node, insideBlockquote = false): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return (node.textContent ?? '').replace(/\u00A0/g, ' ').trim();
   }
@@ -1356,7 +1447,7 @@ function serializeBlockNode(node: Node): string {
         .trim()
     );
     const md = text ? `${'#'.repeat(level)} ${text}` : '';
-    return wrapStyledMarkdown(blockStyles, md);
+    return wrapStyledMarkdown(blockStyles, md, insideBlockquote);
   }
 
   if (tag === 'blockquote') {
@@ -1371,7 +1462,7 @@ function serializeBlockNode(node: Node): string {
         : null;
 
     const childBlocks = Array.from(el.childNodes)
-      .map(serializeBlockNode)
+      .map((child) => serializeBlockNode(child, true))
       .filter(Boolean)
       .join('\n');
     const children = Array.from(el.childNodes);
@@ -1386,16 +1477,16 @@ function serializeBlockNode(node: Node): string {
 
     const bodyLines = (fallback || '')
       .split('\n')
-      .map((line) => (line.trim() ? `> ${line.trim()}` : '>'));
+      .map((line) => (line.trim() ? `> ${line.trim()}` : '> '));
     const md = calloutTag
       ? [`> [!${calloutTag}]`, ...bodyLines].join('\n')
       : bodyLines.join('\n');
-    return wrapStyledMarkdown(blockStyles, md);
+    return wrapStyledMarkdown(blockStyles, md, false);
   }
 
   if (tag === 'ul' || tag === 'ol') {
     const serialized = serializeListNode(el, 0);
-    return wrapStyledMarkdown(blockStyles, serialized);
+    return wrapStyledMarkdown(blockStyles, serialized, insideBlockquote);
   }
 
   if (tag === 'pre') {
@@ -1421,10 +1512,10 @@ function serializeBlockNode(node: Node): string {
     );
     if (hasNestedBlocks) {
       const inner = Array.from(el.childNodes)
-        .map(serializeBlockNode)
+        .map((child) => serializeBlockNode(child, insideBlockquote))
         .filter(Boolean)
         .join('\n\n');
-      return wrapStyledMarkdown(blockStyles, inner);
+      return wrapStyledMarkdown(blockStyles, inner, insideBlockquote);
     }
     const children = Array.from(el.childNodes);
     const text = applyBlockColor(
@@ -1433,7 +1524,7 @@ function serializeBlockNode(node: Node): string {
         .join('')
         .trim()
     );
-    return wrapStyledMarkdown(blockStyles, text);
+    return wrapStyledMarkdown(blockStyles, text, insideBlockquote);
   }
 
   const children = Array.from(el.childNodes);
@@ -1479,7 +1570,7 @@ export function domToMarkdown(root: HTMLElement): string {
 
       if (isBlock) {
         flushInlineBuffer();
-        const serialized = serializeBlockNode(child);
+        const serialized = serializeBlockNode(child, false);
         if (serialized) blocks.push(serialized);
       } else {
         inlineBuffer += serializeInlineNode(child, false);
@@ -1493,6 +1584,250 @@ export function domToMarkdown(root: HTMLElement): string {
     .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function stripBlockquotePrefix(line: string, maxLevels = 1): string {
+  let out = line;
+  for (let i = 0; i < maxLevels; i++) {
+    const next = out.replace(/^[ \t]*> ?/, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function detectBlockquoteLines(lines: string[]): {
+  isBlockquote: boolean;
+  quotePrefix: string;
+  unprefixed: string[];
+} {
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0 || !nonEmpty.every((l) => /^[ \t]*>/.test(l))) {
+    return { isBlockquote: false, quotePrefix: '', unprefixed: lines };
+  }
+  const match = /^([ \t]*(?:> ?)+)/.exec(nonEmpty[0]);
+  const rawPrefix = match?.[1] ?? '> ';
+  const quotePrefix = rawPrefix.endsWith(' ') || rawPrefix.endsWith('\t')
+    ? rawPrefix
+    : `${rawPrefix} `;
+  const levels = Math.max(1, (rawPrefix.match(/>/g) || []).length);
+  const unprefixed = lines.map((line) =>
+    line.trim().length === 0 && !/^[ \t]*>/.test(line)
+      ? ''
+      : stripBlockquotePrefix(line, levels)
+  );
+  return { isBlockquote: true, quotePrefix, unprefixed };
+}
+
+function findSingleOuterWrapper(text: string): {
+  tag: 'div' | 'p';
+  attrs: string;
+  inner: string;
+} | null {
+  const trimmed = text.trim();
+  const openMatch = /^<(div|p)\s+([^>]+)>/i.exec(trimmed);
+  if (!openMatch) return null;
+
+  const tag = openMatch[1].toLowerCase() as 'div' | 'p';
+  const tagRe = new RegExp(`<${tag}(?:\\s+[^>]*)?>|<\\/${tag}>`, 'gi');
+  let depth = 0;
+  let finalCloseStart = -1;
+  let finalCloseEnd = -1;
+  let m: RegExpExecArray | null;
+
+  while ((m = tagRe.exec(trimmed)) !== null) {
+    if (m[0].toLowerCase().startsWith(`</${tag}`)) {
+      depth -= 1;
+      if (depth === 0) {
+        finalCloseStart = m.index;
+        finalCloseEnd = tagRe.lastIndex;
+        break;
+      }
+    } else {
+      depth += 1;
+    }
+  }
+
+  if (finalCloseStart === -1 || finalCloseEnd !== trimmed.length) {
+    return null;
+  }
+
+  return {
+    tag,
+    attrs: openMatch[2],
+    inner: trimmed.slice(openMatch[0].length, finalCloseStart).trim(),
+  };
+}
+
+function applyRawAlignmentFormat(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+  targetAlign: TextAlign
+): { nextValue: string; nextStart: number; nextEnd: number } {
+  const allLines = value.split('\n');
+  const lineStarts: number[] = [];
+  const lineEnds: number[] = [];
+  let cursor = 0;
+  for (let idx = 0; idx < allLines.length; idx++) {
+    lineStarts.push(cursor);
+    const end = cursor + allLines[idx].length;
+    lineEnds.push(end);
+    cursor = end + 1;
+  }
+
+  const findLineIndex = (offset: number): number => {
+    for (let idx = 0; idx < lineEnds.length; idx++) {
+      if (offset <= lineEnds[idx]) return idx;
+    }
+    return Math.max(0, allLines.length - 1);
+  };
+
+  const selStartLine = findLineIndex(selectionStart);
+  const effectiveEndOffset =
+    selectionEnd > selectionStart && value[selectionEnd - 1] === '\n'
+      ? selectionEnd - 1
+      : selectionEnd;
+  const selEndLine = Math.max(selStartLine, findLineIndex(effectiveEndOffset));
+
+  // Scan for complete multi-line alignment wrappers so inner selections unwrap/update cleanly
+  const completeWrappers: Array<{ startLine: number; endLine: number }> = [];
+  const stack: Array<{ tag: 'div' | 'p'; lineIdx: number; hasStyleWrapper: boolean }> = [];
+
+  for (let idx = 0; idx < allLines.length; idx++) {
+    const stripped = allLines[idx].replace(/^[ \t]*(?:> ?)+/, '').trim();
+    if (!stripped) continue;
+
+    const tagRe = /<(div|p)(?:\s+([^>]+))?>|<\/(div|p)>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(stripped)) !== null) {
+      if (m[1]) {
+        const tag = m[1].toLowerCase() as 'div' | 'p';
+        const attrs = m[2] ?? '';
+        const styles = attrs ? extractBlockStylesFromTag(attrs) : {};
+        const hasStyleWrapper = Boolean(
+          styles.align || styles.paddingLeft || styles.textIndent
+        );
+        stack.push({ tag, lineIdx: idx, hasStyleWrapper });
+      } else if (m[3]) {
+        const closingTag = m[3].toLowerCase() as 'div' | 'p';
+        for (let s = stack.length - 1; s >= 0; s--) {
+          if (stack[s].tag === closingTag) {
+            const opened = stack.splice(s, 1)[0];
+            if (opened.hasStyleWrapper && opened.lineIdx < idx) {
+              completeWrappers.push({ startLine: opened.lineIdx, endLine: idx });
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Pick the innermost enclosing wrapper containing the selection
+  let rangeStartLine = selStartLine;
+  let rangeEndLine = selEndLine;
+  let bestSpan = Infinity;
+  for (const w of completeWrappers) {
+    if (w.startLine <= selStartLine && w.endLine >= selEndLine) {
+      const span = w.endLine - w.startLine;
+      if (span < bestSpan) {
+        bestSpan = span;
+        rangeStartLine = w.startLine;
+        rangeEndLine = w.endLine;
+      }
+    }
+  }
+
+  const rangeStart = lineStarts[rangeStartLine];
+  const rangeEnd = lineEnds[rangeEndLine];
+  const targetLines = allLines.slice(rangeStartLine, rangeEndLine + 1);
+
+  let { isBlockquote, quotePrefix, unprefixed } = detectBlockquoteLines(targetLines);
+  let unprefixedText = unprefixed.join('\n').trim();
+
+  let existingAlign: TextAlign | null = null;
+  let paddingLeft: string | undefined;
+  let textIndent: string | undefined;
+
+  const outerWrapper = findSingleOuterWrapper(unprefixedText);
+  if (outerWrapper) {
+    const styles = extractBlockStylesFromTag(outerWrapper.attrs);
+    if (styles.align || styles.paddingLeft || styles.textIndent) {
+      existingAlign = styles.align ?? null;
+      paddingLeft = styles.paddingLeft;
+      textIndent = styles.textIndent;
+      unprefixedText = outerWrapper.inner;
+
+      // Also recover blockquote prefix if a broken wrapper had been placed outside `>`
+      if (!isBlockquote && unprefixedText) {
+        const innerQuote = detectBlockquoteLines(unprefixedText.split('\n'));
+        if (innerQuote.isBlockquote) {
+          isBlockquote = true;
+          quotePrefix = innerQuote.quotePrefix;
+          unprefixedText = innerQuote.unprefixed.join('\n').trim();
+        }
+      }
+    }
+  }
+
+  // Keep callout header (> [!TIP], etc.) outside alignment wrapper if included in selection
+  let calloutHeader = '';
+  if (isBlockquote && unprefixedText) {
+    const bodySplit = unprefixedText.split('\n');
+    if (
+      bodySplit.length > 1 &&
+      /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.test(bodySplit[0].trim())
+    ) {
+      calloutHeader = bodySplit[0].trim();
+      unprefixedText = bodySplit.slice(1).join('\n').trim();
+    }
+  }
+
+  const singleImg = parseSingleMarkdownOrHtmlImage(unprefixedText);
+  const isToggleOff =
+    targetAlign === 'left' ||
+    (existingAlign !== null && existingAlign === targetAlign);
+  const nextAlign: TextAlign | null = isToggleOff ? null : targetAlign;
+
+  let formattedBody: string;
+  if (singleImg && !paddingLeft && !textIndent) {
+    formattedBody = nextAlign
+      ? `<p align="${nextAlign}"><img src="${escapeHtml(singleImg.src)}" alt="${escapeHtml(singleImg.alt)}" /></p>`
+      : `![${singleImg.alt}](${singleImg.src})`;
+  } else {
+    const body = unprefixedText || 'Aligned text';
+    if (!nextAlign && !paddingLeft && !textIndent) {
+      formattedBody = body;
+    } else if (nextAlign && !paddingLeft && !textIndent && isBlockquote) {
+      formattedBody = `<div align="${nextAlign}">\n\n${body}\n\n</div>`;
+    } else {
+      const styleParts: string[] = [];
+      if (nextAlign) styleParts.push(`text-align: ${nextAlign}`);
+      if (paddingLeft) styleParts.push(`padding-left: ${paddingLeft}`);
+      if (textIndent) styleParts.push(`text-indent: ${textIndent}`);
+      formattedBody = `<div style="${styleParts.join('; ')}">\n\n${body}\n\n</div>`;
+    }
+  }
+
+  const combinedRaw = calloutHeader
+    ? `${calloutHeader}\n${formattedBody}`
+    : formattedBody;
+
+  const replacement = isBlockquote
+    ? combinedRaw
+        .split('\n')
+        .map((line) => (line.length > 0 ? `${quotePrefix}${line}` : quotePrefix))
+        .join('\n')
+    : combinedRaw;
+
+  const nextValue =
+    value.slice(0, rangeStart) + replacement + value.slice(rangeEnd);
+  return {
+    nextValue,
+    nextStart: rangeStart,
+    nextEnd: rangeStart + replacement.length,
+  };
 }
 
 export function applyRawMarkdownFormat(
@@ -1730,25 +2065,13 @@ export function applyRawMarkdownFormat(
     action === 'alignCenter' ||
     action === 'alignRight'
   ) {
-    const unwrapped = blockSlice
-      .replace(
-        /^<(?:div|p)\s+(?:style=["']\s*text-align:\s*(?:left|center|right)\s*;?\s*["']|align=["'](?:left|center|right)["'])\s*>\s*\n*/i,
-        ''
-      )
-      .replace(/\n*<\/(?:div|p)>$/i, '')
-      .trim();
-    const content = unwrapped || 'Aligned text';
-    const replacement =
+    const targetAlign: TextAlign =
       action === 'alignLeft'
-        ? content
-        : `<div style="text-align: ${action === 'alignCenter' ? 'center' : 'right'}">\n\n${content}\n\n</div>`;
-    const nextValue =
-      value.slice(0, lineStart) + replacement + value.slice(lineEnd);
-    return {
-      nextValue,
-      nextStart: lineStart,
-      nextEnd: lineStart + replacement.length,
-    };
+        ? 'left'
+        : action === 'alignCenter'
+          ? 'center'
+          : 'right';
+    return applyRawAlignmentFormat(value, selectionStart, selectionEnd, targetAlign);
   }
 
   const lines = blockSlice.split('\n');

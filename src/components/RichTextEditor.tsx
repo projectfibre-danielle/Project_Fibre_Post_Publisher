@@ -23,6 +23,7 @@ import {
   Link2,
   List,
   ListOrdered,
+  MailPlus,
   Minus,
   OctagonAlert,
   Palette,
@@ -50,15 +51,17 @@ import {
   isRepoAssetPath,
   isSafeHexColor,
   isSafeUrl,
+  KitEmbedResult,
   markdownToSafeHtml,
   normalizeImageInput,
   PRESET_TEXT_COLORS,
   resolveVideoEmbed,
+  sanitizeKitEmbed,
 } from '../utils/markdown';
 
 export type EditorMode = 'rich' | 'raw';
 
-type ActivePopover = 'none' | 'link' | 'color' | 'image' | 'video' | 'math' | 'html';
+type ActivePopover = 'none' | 'link' | 'color' | 'image' | 'video' | 'math' | 'html' | 'kitEmbed';
 
 interface RichTextEditorProps {
   value: string;
@@ -113,6 +116,30 @@ function insertFragmentAtRichSelection(
   }
 
   root.appendChild(fragment);
+}
+
+function createRichKitEmbedNode(kit: KitEmbedResult): HTMLElement {
+  const figure = document.createElement('figure');
+  figure.setAttribute('data-kit-embed', 'true');
+  figure.setAttribute('data-kit-kind', kit.kind);
+  figure.setAttribute('data-kit-uid', kit.uid ?? '');
+  figure.setAttribute('data-kit-title', kit.title ?? '');
+  figure.setAttribute('data-kit-src', kit.scriptSrc ?? '');
+  figure.setAttribute('data-kit-raw', kit.html);
+  figure.setAttribute('contenteditable', 'false');
+
+  const badge = document.createElement('span');
+  badge.setAttribute('data-kit-badge', 'true');
+  badge.textContent = kit.kind === 'html' ? 'Kit HTML Form' : 'Kit JS Embed';
+
+  const subtitle = document.createElement('span');
+  subtitle.textContent =
+    kit.title ||
+    (kit.uid ? `Form UID: ${kit.uid}` : kit.scriptSrc || 'Kit Signup Form');
+
+  figure.appendChild(badge);
+  figure.appendChild(subtitle);
+  return figure;
 }
 
 function clearColorFromRichSelection(root: HTMLElement): void {
@@ -668,6 +695,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [htmlInput, setHtmlInput] = useState('');
   const [htmlError, setHtmlError] = useState<string | null>(null);
 
+  // Kit (ConvertKit) JS / HTML form popover state
+  const [kitInput, setKitInput] = useState('');
+  const [kitError, setKitError] = useState<string | null>(null);
+
   // Hydrate rich text surface when switching into rich mode or loading a new draft/post
   useEffect(() => {
     const syncChanged = syncVersion !== lastSyncVersionRef.current;
@@ -853,6 +884,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       setHtmlInput(selected);
       setHtmlError(null);
       openPopover('html');
+      return;
+    }
+
+    if (action === 'kitEmbed') {
+      const selected = getCurrentSelectedText().trim();
+      setKitInput(selected);
+      setKitError(null);
+      openPopover('kitEmbed');
       return;
     }
 
@@ -1375,12 +1414,51 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     return resolveVideoEmbed(videoUrl);
   }, [videoUrl]);
 
+  const detectedKitPreview = useMemo(() => {
+    if (activePopover !== 'kitEmbed' || !kitInput.trim()) return null;
+    return sanitizeKitEmbed(kitInput);
+  }, [activePopover, kitInput]);
+
+  const insertValidatedKitEmbed = (kit: KitEmbedResult) => {
+    if (editorMode === 'raw') {
+      applyRawAction('kitEmbed', { html: kit.html });
+      setActivePopover('none');
+      return;
+    }
+
+    if (richRef.current) {
+      const figure = createRichKitEmbedNode(kit);
+      insertHtmlAtRichCaret(figure);
+    }
+    setActivePopover('none');
+  };
+
+  const handleInsertKitEmbed = (e: React.FormEvent) => {
+    e.preventDefault();
+    const verified = sanitizeKitEmbed(kitInput);
+    if (!verified) {
+      setKitError(
+        'Paste a valid Kit JS <script> snippet (from *.kit.com, *.convertkit.com, or *.ck.page) or Kit HTML <form> embed.'
+      );
+      return;
+    }
+    setKitError(null);
+    insertValidatedKitEmbed(verified);
+  };
+
   const handleInsertHtml = (e: React.FormEvent) => {
     e.preventDefault();
+    const kitMatch = sanitizeKitEmbed(htmlInput);
+    if (kitMatch) {
+      setHtmlError(null);
+      insertValidatedKitEmbed(kitMatch);
+      return;
+    }
+
     const sanitized = sanitizeAuthorHtml(htmlInput);
     if (!sanitized.trim()) {
       setHtmlError(
-        'Enter valid HTML markup (unsafe tags such as <script> or <style> are removed).'
+        'Enter valid HTML markup or a Kit JS / HTML form embed.'
       );
       return;
     }
@@ -1411,7 +1489,30 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const html = e.clipboardData.getData('text/html');
     const plain = e.clipboardData.getData('text/plain');
 
+    const plainTrim = plain.trim();
+    if (plainTrim && /^<(?:script|form)\b/i.test(plainTrim)) {
+      const kitFromPlain = sanitizeKitEmbed(plainTrim);
+      if (kitFromPlain) {
+        e.preventDefault();
+        const frag = document.createDocumentFragment();
+        frag.appendChild(createRichKitEmbedNode(kitFromPlain));
+        insertFragmentAtRichSelection(root, frag);
+        syncRichToMarkdown();
+        return;
+      }
+    }
+
     if (html) {
+      const kitFromHtml = sanitizeKitEmbed(html);
+      if (kitFromHtml) {
+        e.preventDefault();
+        const frag = document.createDocumentFragment();
+        frag.appendChild(createRichKitEmbedNode(kitFromHtml));
+        insertFragmentAtRichSelection(root, frag);
+        syncRichToMarkdown();
+        return;
+      }
+
       e.preventDefault();
       let fragment = sanitizeHtmlToFragment(html, 'paste');
       if (fragment.childNodes.length === 0 && plain) {
@@ -1885,6 +1986,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       { action: 'mathInline', label: 'Insert Inline Math ($...$)', icon: <Sigma className="h-4 w-4" />, popover: 'math' },
       { action: 'mathBlock', label: 'Insert Block Equation ($$...$$)', icon: <SquareFunction className="h-4 w-4" />, popover: 'math' },
       { action: 'html', label: 'Insert HTML Markup', shortLabel: 'HTML', icon: <FileCode2 className="h-3.5 w-3.5" />, popover: 'html' },
+      { action: 'kitEmbed', label: 'Insert Kit Form (JS or HTML)', shortLabel: 'Kit Form', icon: <MailPlus className="h-3.5 w-3.5" />, popover: 'kitEmbed' },
     ],
   ];
 
@@ -2415,7 +2517,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             )}
 
             <p className="text-[11px] leading-snug text-[#71717A]">
-              HTML is automatically sanitized for safety. You can also write or edit HTML directly in Raw Markdown mode.
+              Supports standard HTML blocks as well as Kit JS and HTML form embeds. You can also write or edit HTML directly in Raw Markdown mode.
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-0.5">
@@ -2431,6 +2533,84 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 text-white hover:bg-[#1D4ED8]"
               >
                 Insert HTML
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Insert Kit (ConvertKit) JS or HTML Form Embed Popover */}
+        {activePopover === 'kitEmbed' && (
+          <form
+            onSubmit={handleInsertKitEmbed}
+            className="absolute top-full left-3 z-30 mt-2 flex w-[min(500px,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl border border-[#e8b4c8] bg-white p-3.5 shadow-lg"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#2d1f3d]">
+                Insert Kit Signup Form (JS or HTML)
+              </span>
+              <span className="text-[11px] text-[#71717A]">
+                Accepts Kit JS script or full HTML form
+              </span>
+            </div>
+
+            <textarea
+              rows={6}
+              required
+              autoFocus
+              value={kitInput}
+              onChange={(e) => {
+                setKitInput(e.target.value);
+                if (kitError) setKitError(null);
+              }}
+              placeholder={
+                '<script async data-uid="5a0832afbf" src="https://...kit.com/.../index.js"></script>\n\nor full Kit HTML <script> + <form> embed'
+              }
+              className="w-full resize-y rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 font-mono text-xs leading-relaxed text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+            />
+
+            {detectedKitPreview && (
+              <div className="rounded-lg border border-[#e8b4c8]/75 bg-[#fdf9fb] px-3 py-2 text-[11px] text-[#2d1f3d]">
+                <span className="font-semibold">
+                  {detectedKitPreview.kind === 'html'
+                    ? 'Kit HTML Form ready'
+                    : 'Kit JS Embed ready'}
+                </span>
+                {detectedKitPreview.uid && (
+                  <span className="ml-2 font-mono text-[#71717A]">
+                    UID: {detectedKitPreview.uid}
+                  </span>
+                )}
+                {detectedKitPreview.title && (
+                  <p className="mt-0.5 truncate text-[#52525B]">
+                    {detectedKitPreview.title}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {kitError && (
+              <p className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                {kitError}
+              </p>
+            )}
+
+            <p className="text-[11px] leading-snug text-[#71717A]">
+              Paste either your Kit JavaScript embed tag or Kit HTML form code (including its styling). You can also paste Kit embeds directly into Rich Text or Raw Markdown.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setActivePopover('none')}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#52525B] hover:bg-[#F4F4F5]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#2d1f3d] px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 text-white hover:bg-[#3f2c54]"
+              >
+                Insert Kit Form
               </button>
             </div>
           </form>

@@ -808,3 +808,609 @@ export function serializeSanitizedHtmlElement(rootEl: HTMLElement): string {
 
   return serializeNode(rootEl, 0);
 }
+
+const KIT_HOST_SUFFIXES = ['kit.com', 'convertkit.com', 'ck.page'] as const;
+const KIT_ASSET_HOST_SUFFIXES = [
+  'filekitcdn.com',
+  'kit.com',
+  'convertkit.com',
+  'ck.page',
+] as const;
+
+function matchesAllowedHostSuffix(
+  hostname: string,
+  suffixes: readonly string[]
+): boolean {
+  const host = hostname.trim().toLowerCase();
+  return suffixes.some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+  );
+}
+
+export function isAllowedKitScriptSrc(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\s<>"'`]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (!matchesAllowedHostSuffix(parsed.hostname, KIT_HOST_SUFFIXES)) {
+      return false;
+    }
+    return (
+      /\.js$/i.test(parsed.pathname) ||
+      parsed.pathname.toLowerCase().startsWith('/forms/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedKitFormAction(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\s<>"'`]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (
+      !matchesAllowedHostSuffix(parsed.hostname, ['kit.com', 'convertkit.com'])
+    ) {
+      return false;
+    }
+    return /^\/forms\/[a-zA-Z0-9_-]+(?:\/subscriptions)?\/?$/i.test(
+      parsed.pathname
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedKitAssetUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (/^data:image\/svg\+xml/i.test(trimmed)) {
+    if (/[<>`"]/.test(trimmed)) return false;
+    // Allow inline SVG badge icons as long as they contain no scripts or event handlers
+    let decoded = trimmed;
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      // Keep raw string if partially encoded
+    }
+    return (
+      !/<(?:script|iframe|object|embed|foreignobject)\b/i.test(decoded) &&
+      !/\son[a-z]+\s*=/i.test(decoded) &&
+      !/javascript:|vbscript:/i.test(decoded)
+    );
+  }
+  if (/[\s<>"'`]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      matchesAllowedHostSuffix(parsed.hostname, KIT_ASSET_HOST_SUFFIXES)
+    );
+  } catch {
+    return false;
+  }
+}
+
+const SAFE_KIT_STYLE_PROPS = new Set([
+  'align-items',
+  'background',
+  'background-color',
+  'background-image',
+  'background-position',
+  'background-repeat',
+  'background-size',
+  'border',
+  'border-bottom',
+  'border-color',
+  'border-left',
+  'border-radius',
+  'border-right',
+  'border-top',
+  'box-shadow',
+  'color',
+  'display',
+  'flex',
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'gap',
+  'grid-template-columns',
+  'height',
+  'justify-content',
+  'letter-spacing',
+  'line-height',
+  'margin',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'margin-top',
+  'max-height',
+  'max-width',
+  'min-height',
+  'min-width',
+  'opacity',
+  'overflow',
+  'padding',
+  'padding-bottom',
+  'padding-left',
+  'padding-right',
+  'padding-top',
+  'position',
+  'text-align',
+  'text-decoration',
+  'text-decoration-line',
+  'width',
+]);
+
+function sanitizeKitElementStyle(rawStyle: string): string {
+  if (!rawStyle) return '';
+  const cleanedRaw = rawStyle.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (!cleanedRaw) return '';
+  if (
+    /(?:expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding)/i.test(
+      cleanedRaw
+    )
+  ) {
+    return '';
+  }
+
+  const out: string[] = [];
+  for (const decl of cleanedRaw.split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx === -1) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!prop || !val || !SAFE_KIT_STYLE_PROPS.has(prop)) continue;
+    if (/[<>]/.test(val)) continue;
+
+    if (/url\s*\(/i.test(val)) {
+      let urlSafe = true;
+      const normalizedVal = val.replace(
+        /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+        (_m, q1, q2, q3) => {
+          const candidate = (q1 ?? q2 ?? q3 ?? '').trim();
+          if (!isAllowedKitAssetUrl(candidate)) {
+            urlSafe = false;
+            return 'none';
+          }
+          return `url("${candidate}")`;
+        }
+      );
+      if (!urlSafe) continue;
+      out.push(`${prop}: ${normalizedVal}`);
+      continue;
+    }
+
+    out.push(`${prop}: ${val}`);
+  }
+
+  return out.join('; ');
+}
+
+function sanitizeKitStyleCss(rawCss: string): string {
+  if (!rawCss) return '';
+  if (rawCss.includes('<')) return '';
+  if (
+    /(?:expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding)/i.test(
+      rawCss
+    )
+  ) {
+    return '';
+  }
+
+  let hasBlockedUrl = false;
+  const cleaned = rawCss.replace(
+    /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+    (_m, q1, q2, q3) => {
+      const candidate = (q1 ?? q2 ?? q3 ?? '').trim();
+      if (!isAllowedKitAssetUrl(candidate)) {
+        hasBlockedUrl = true;
+        return 'none';
+      }
+      return `url("${candidate}")`;
+    }
+  );
+  if (hasBlockedUrl) return '';
+  return cleaned.trim();
+}
+
+const ALLOWED_KIT_TAGS = new Set([
+  'form',
+  'div',
+  'span',
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'hr',
+  'a',
+  'img',
+  'input',
+  'select',
+  'option',
+  'optgroup',
+  'textarea',
+  'button',
+  'label',
+  'fieldset',
+  'legend',
+  'small',
+  'strong',
+  'b',
+  'em',
+  'i',
+  'u',
+  'br',
+  'style',
+]);
+
+const ALLOWED_KIT_ATTRS = new Set([
+  'action',
+  'alt',
+  'aria-label',
+  'aria-labelledby',
+  'autocomplete',
+  'checked',
+  'class',
+  'disabled',
+  'for',
+  'height',
+  'id',
+  'maxlength',
+  'method',
+  'min-width',
+  'multiple',
+  'name',
+  'placeholder',
+  'readonly',
+  'rel',
+  'required',
+  'role',
+  'rows',
+  'selected',
+  'tabindex',
+  'target',
+  'title',
+  'type',
+  'value',
+  'width',
+]);
+
+export interface KitEmbedResult {
+  kind: 'html' | 'js';
+  uid?: string;
+  title?: string;
+  scriptSrc?: string;
+  html: string;
+}
+
+function sanitizeKitScriptTagAttrs(attrs: Record<string, string>): string | null {
+  const src = (attrs.src ?? '').trim();
+  if (!isAllowedKitScriptSrc(src)) return null;
+
+  const outAttrs: string[] = [];
+  if ('async' in attrs) {
+    outAttrs.push('async');
+  }
+  const uid = (attrs['data-uid'] ?? '').trim();
+  if (uid && /^[a-zA-Z0-9_-]{3,64}$/.test(uid)) {
+    outAttrs.push(`data-uid="${escapeHtml(uid)}"`);
+  }
+  outAttrs.push(`src="${escapeHtml(src)}"`);
+  return `<script ${outAttrs.join(' ')}></script>`;
+}
+
+function extractAttrMapFromTagString(attrStr: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  const attrRe =
+    /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(attrStr)) !== null) {
+    const name = m[1].toLowerCase();
+    const val = unescapeHtmlEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    map[name] = val;
+  }
+  return map;
+}
+
+export function sanitizeKitEmbed(rawHtml: string): KitEmbedResult | null {
+  const trimmed = rawHtml.trim();
+  if (!trimmed) return null;
+
+  // Browser DOMParser path (full element/attribute tree validation)
+  if (typeof DOMParser !== 'undefined' && typeof document !== 'undefined') {
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(
+      `<!doctype html><html><head></head><body>${trimmed}</body></html>`,
+      'text/html'
+    );
+    const topNodes = [
+      ...Array.from(parsed.head.childNodes),
+      ...Array.from(parsed.body.childNodes),
+    ];
+
+    const scriptParts: string[] = [];
+    const formParts: string[] = [];
+    let uid: string | undefined;
+    let title: string | undefined;
+    let scriptSrc: string | undefined;
+
+    for (const node of topNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if ((node.textContent ?? '').trim() !== '') {
+          return null;
+        }
+        continue;
+      }
+      if (node.nodeType === Node.COMMENT_NODE) {
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        return null;
+      }
+
+      const el = node as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+
+      if (tag === 'script') {
+        if ((el.textContent ?? '').trim() !== '') return null;
+        const attrMap: Record<string, string> = {};
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on')) return null;
+          attrMap[name] = attr.value;
+        }
+        const cleanScript = sanitizeKitScriptTagAttrs(attrMap);
+        if (!cleanScript) return null;
+        scriptParts.push(cleanScript);
+        scriptSrc = scriptSrc ?? attrMap.src?.trim();
+        const attrUid = attrMap['data-uid']?.trim();
+        if (attrUid && /^[a-zA-Z0-9_-]{3,64}$/.test(attrUid)) {
+          uid = uid ?? attrUid;
+        }
+        continue;
+      }
+
+      if (tag === 'form') {
+        const action = (el.getAttribute('action') ?? '').trim();
+        if (!isAllowedKitFormAction(action)) return null;
+        const formClass = el.getAttribute('class') ?? '';
+        const hasKitSignature =
+          /\b(?:formkit-form|seva-form)\b/i.test(formClass) ||
+          el.hasAttribute('data-sv-form') ||
+          el.hasAttribute('data-uid');
+        if (!hasKitSignature) return null;
+
+        const formUid = el.getAttribute('data-uid')?.trim();
+        if (formUid && /^[a-zA-Z0-9_-]{3,64}$/.test(formUid)) {
+          uid = uid ?? formUid;
+        }
+
+        const headerEl = el.querySelector('.formkit-header, h1, h2, h3');
+        const headingText = headerEl?.textContent?.replace(/\s+/g, ' ').trim();
+        if (headingText) {
+          title = title ?? headingText;
+        }
+
+        const serializeKitNode = (n: Node, depth: number): string => {
+          if (depth > MAX_SANITIZE_DEPTH) return '';
+          if (n.nodeType === Node.TEXT_NODE) {
+            return escapeHtml(n.textContent ?? '');
+          }
+          if (n.nodeType !== Node.ELEMENT_NODE) return '';
+
+          const cur = n as HTMLElement;
+          const curTag = cur.tagName.toLowerCase();
+          if (!ALLOWED_KIT_TAGS.has(curTag)) return '';
+
+          if (curTag === 'style') {
+            const safeCss = sanitizeKitStyleCss(cur.textContent ?? '');
+            return safeCss ? `<style>${safeCss}</style>` : '';
+          }
+
+          const attrs: string[] = [];
+          for (const attr of Array.from(cur.attributes)) {
+            const name = attr.name.toLowerCase();
+            if (
+              name.startsWith('on') ||
+              name === 'srcdoc' ||
+              name === 'formaction' ||
+              name === 'contenteditable'
+            ) {
+              continue;
+            }
+            if (name === 'action') {
+              if (curTag === 'form' && isAllowedKitFormAction(attr.value)) {
+                attrs.push(`action="${escapeHtml(attr.value.trim())}"`);
+              }
+              continue;
+            }
+            if (name === 'method') {
+              const m = attr.value.trim().toLowerCase();
+              if (m === 'post' || m === 'get') {
+                attrs.push(`method="${m}"`);
+              }
+              continue;
+            }
+            if (name === 'href') {
+              const href = attr.value.trim();
+              if (href && isSafeUrl(href)) {
+                attrs.push(`href="${escapeHtml(href)}"`);
+              }
+              continue;
+            }
+            if (name === 'src') {
+              const src = attr.value.trim();
+              if (src && isSafeUrl(src)) {
+                attrs.push(`src="${escapeHtml(src)}"`);
+              }
+              continue;
+            }
+            if (name === 'style') {
+              const safeStyle = sanitizeKitElementStyle(attr.value);
+              if (safeStyle) {
+                attrs.push(`style="${escapeHtml(safeStyle)}"`);
+              }
+              continue;
+            }
+            if (name === 'data-options') {
+              try {
+                const parsedJson = JSON.parse(attr.value);
+                if (parsedJson && typeof parsedJson === 'object') {
+                  attrs.push(
+                    `data-options="${escapeHtml(JSON.stringify(parsedJson))}"`
+                  );
+                }
+              } catch {
+                // Drop invalid JSON options
+              }
+              continue;
+            }
+            if (
+              ALLOWED_KIT_ATTRS.has(name) ||
+              /^data-[a-z0-9-]+$/.test(name)
+            ) {
+              attrs.push(
+                attr.value === ''
+                  ? name
+                  : `${name}="${escapeHtml(attr.value)}"`
+              );
+            }
+          }
+
+          const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+          if (VOID_HTML_TAGS.has(curTag)) {
+            return `<${curTag}${attrStr}>`;
+          }
+          const inner = Array.from(cur.childNodes)
+            .map((child) => serializeKitNode(child, depth + 1))
+            .join('');
+          return `<${curTag}${attrStr}>${inner}</${curTag}>`;
+        };
+
+        const cleanForm = serializeKitNode(el, 0);
+        if (!cleanForm) return null;
+        formParts.push(cleanForm);
+        continue;
+      }
+
+      return null;
+    }
+
+    if (formParts.length > 0) {
+      return {
+        kind: 'html',
+        ...(uid ? { uid } : {}),
+        ...(title ? { title } : {}),
+        ...(scriptSrc ? { scriptSrc } : {}),
+        html: [...scriptParts, ...formParts].join('\n'),
+      };
+    }
+
+    if (scriptParts.length > 0) {
+      return {
+        kind: 'js',
+        ...(uid ? { uid } : {}),
+        ...(scriptSrc ? { scriptSrc } : {}),
+        html: scriptParts.join('\n'),
+      };
+    }
+
+    return null;
+  }
+
+  // Fallback for non-DOM environments (Node unit tests)
+  let rest = trimmed;
+  const fallbackScripts: string[] = [];
+  let uid: string | undefined;
+  let scriptSrc: string | undefined;
+
+  while (true) {
+    const scriptMatch = /^<script\b([^>]*)>([\s\S]*?)<\/script>\s*/i.exec(rest);
+    if (!scriptMatch) break;
+    if (scriptMatch[2].trim() !== '') return null;
+    const attrMap = extractAttrMapFromTagString(scriptMatch[1]);
+    if (Object.keys(attrMap).some((k) => k.startsWith('on'))) return null;
+    const cleanScript = sanitizeKitScriptTagAttrs(attrMap);
+    if (!cleanScript) return null;
+    fallbackScripts.push(cleanScript);
+    scriptSrc = scriptSrc ?? attrMap.src?.trim();
+    if (attrMap['data-uid'] && /^[a-zA-Z0-9_-]{3,64}$/.test(attrMap['data-uid'])) {
+      uid = uid ?? attrMap['data-uid'];
+    }
+    rest = rest.slice(scriptMatch[0].length).trimStart();
+  }
+
+  if (!rest) {
+    if (fallbackScripts.length === 0) return null;
+    return {
+      kind: 'js',
+      ...(uid ? { uid } : {}),
+      ...(scriptSrc ? { scriptSrc } : {}),
+      html: fallbackScripts.join('\n'),
+    };
+  }
+
+  const formMatch = /^<form\b([^>]*)>([\s\S]*)<\/form>$/i.exec(rest);
+  if (!formMatch) return null;
+
+  const formAttrs = extractAttrMapFromTagString(formMatch[1]);
+  const action = formAttrs.action ?? '';
+  if (!isAllowedKitFormAction(action)) return null;
+  const hasKitSig =
+    /\b(?:formkit-form|seva-form)\b/i.test(formAttrs.class ?? '') ||
+    'data-sv-form' in formAttrs ||
+    'data-uid' in formAttrs;
+  if (!hasKitSig) return null;
+  if (formAttrs['data-uid'] && /^[a-zA-Z0-9_-]{3,64}$/.test(formAttrs['data-uid'])) {
+    uid = uid ?? formAttrs['data-uid'];
+  }
+
+  const formInner = formMatch[2];
+  if (/<(?:script|iframe|object|embed|svg)\b/i.test(formInner)) return null;
+  if (/\son[a-z]+\s*=/i.test(rest) || /\bformaction\s*=/i.test(rest)) {
+    return null;
+  }
+  if (/(?:href|src)\s*=\s*["']\s*(?:javascript|vbscript):/i.test(rest)) {
+    return null;
+  }
+
+  let safeStyles = true;
+  const sanitizedRest = rest.replace(
+    /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+    (_m, cssText: string) => {
+      const cleanedCss = sanitizeKitStyleCss(cssText);
+      if (!cleanedCss) {
+        safeStyles = false;
+        return '';
+      }
+      return `<style>${cleanedCss}</style>`;
+    }
+  );
+  if (!safeStyles) return null;
+
+  const headingMatch = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(formInner);
+  const title = headingMatch
+    ? headingMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+    : undefined;
+
+  return {
+    kind: 'html',
+    ...(uid ? { uid } : {}),
+    ...(title ? { title } : {}),
+    ...(scriptSrc ? { scriptSrc } : {}),
+    html: [...fallbackScripts, sanitizedRest].join('\n'),
+  };
+}
+

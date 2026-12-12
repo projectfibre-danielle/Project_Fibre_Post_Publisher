@@ -5,11 +5,13 @@ import {
   isSafeCssLength,
   isSafeHexColor,
   isSafeUrl,
+  KitEmbedResult,
   normalizeColorToHex,
   normalizeImageInput,
   parseIndentRem,
   sanitizeAuthorHtml,
   sanitizeCssStyle,
+  sanitizeKitEmbed,
   serializeSanitizedHtmlElement,
   unescapeHtmlEntities,
 } from './html';
@@ -24,7 +26,9 @@ export {
   normalizeImageInput,
   parseIndentRem,
   sanitizeAuthorHtml,
+  sanitizeKitEmbed,
 };
+export type { KitEmbedResult };
 
 export type FormatAction =
   | 'bold'
@@ -49,6 +53,7 @@ export type FormatAction =
   | 'mathInline'
   | 'mathBlock'
   | 'html'
+  | 'kitEmbed'
   | 'calloutNote'
   | 'calloutTip'
   | 'calloutImportant'
@@ -141,6 +146,14 @@ export type MarkdownBlock =
       blocks: MarkdownBlock[];
     }
   | { type: 'html_block'; html: string }
+  | {
+      type: 'kit_embed';
+      kind: 'html' | 'js';
+      uid?: string;
+      title?: string;
+      scriptSrc?: string;
+      html: string;
+    }
   | { type: 'hr' }
   | { type: 'toc'; rawMarker: string };
 
@@ -986,6 +999,140 @@ function collectBalancedHtmlBlock(
   return { rawHtml: lines[startLineIdx], endLineIdx: startLineIdx };
 }
 
+function collectBalancedFormBlock(
+  lines: string[],
+  startLineIdx: number,
+  tagCloseCache: Map<string, number[]>
+): { rawHtml: string; endLineIdx: number } | null {
+  const limit = Math.min(lines.length, startLineIdx + MAX_HTML_LOOKAHEAD_LINES);
+  const closeLines = getCloseLinesForTag(lines, 'form', tagCloseCache);
+  if (!hasCloseWithinWindow(closeLines, startLineIdx, limit - 1)) {
+    return null;
+  }
+
+  const openRe = /<form(?=\s|>|$)[^>]*>/gi;
+  const closeRe = /<\/form\s*>/gi;
+  let depth = 0;
+  const collected: string[] = [];
+
+  for (let idx = startLineIdx; idx < limit; idx++) {
+    const line = lines[idx];
+    collected.push(line);
+    openRe.lastIndex = 0;
+    closeRe.lastIndex = 0;
+    let opens = 0;
+    let closes = 0;
+    while (openRe.exec(line) !== null) opens += 1;
+    while (closeRe.exec(line) !== null) closes += 1;
+    depth += opens - closes;
+    if (depth <= 0) {
+      return { rawHtml: collected.join('\n'), endLineIdx: idx };
+    }
+  }
+  return null;
+}
+
+function tryConsumeKitEmbedBlock(
+  lines: string[],
+  startIdx: number,
+  tagCloseCache: Map<string, number[]>
+): { block: Extract<MarkdownBlock, { type: 'kit_embed' }>; endLineIdx: number } | null {
+  const firstTrimmed = lines[startIdx].trim();
+
+  if (/^<script\b/i.test(firstTrimmed)) {
+    const closeLines = getCloseLinesForTag(lines, 'script', tagCloseCache);
+    const scriptLimit = Math.min(lines.length, startIdx + 15);
+    if (!hasCloseWithinWindow(closeLines, startIdx, scriptLimit - 1)) {
+      return null;
+    }
+
+    const scriptLines: string[] = [];
+    let scriptEndIdx = -1;
+    let afterCloseRemainder = '';
+    for (let k = startIdx; k < scriptLimit; k++) {
+      const cur = lines[k];
+      const closeMatch = /<\/script\s*>/i.exec(cur);
+      if (closeMatch) {
+        const splitPos = closeMatch.index + closeMatch[0].length;
+        scriptLines.push(cur.slice(0, splitPos));
+        afterCloseRemainder = cur.slice(splitPos).trim();
+        scriptEndIdx = k;
+        break;
+      }
+      scriptLines.push(cur);
+    }
+
+    if (scriptEndIdx === -1) return null;
+    const scriptRaw = scriptLines.join('\n');
+    const jsCheck = sanitizeKitEmbed(scriptRaw);
+    if (!jsCheck) return null;
+
+    // Check if a Kit <form> immediately follows (same line after </script> or next non-blank line)
+    if (afterCloseRemainder) {
+      if (/^<form\b/i.test(afterCloseRemainder)) {
+        const virtualLines = [
+          afterCloseRemainder,
+          ...lines.slice(scriptEndIdx + 1),
+        ];
+        const formBlock = collectBalancedFormBlock(
+          virtualLines,
+          0,
+          new Map<string, number[]>()
+        );
+        if (formBlock) {
+          const combined = sanitizeKitEmbed(`${scriptRaw}\n${formBlock.rawHtml}`);
+          if (combined) {
+            return {
+              block: { type: 'kit_embed', ...combined },
+              endLineIdx: scriptEndIdx + formBlock.endLineIdx,
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    let nextIdx = scriptEndIdx + 1;
+    while (
+      nextIdx < lines.length &&
+      nextIdx <= scriptEndIdx + 3 &&
+      lines[nextIdx].trim() === ''
+    ) {
+      nextIdx += 1;
+    }
+    if (nextIdx < lines.length && /^<form\b/i.test(lines[nextIdx].trim())) {
+      const formBlock = collectBalancedFormBlock(lines, nextIdx, tagCloseCache);
+      if (formBlock) {
+        const combined = sanitizeKitEmbed(`${scriptRaw}\n${formBlock.rawHtml}`);
+        if (combined) {
+          return {
+            block: { type: 'kit_embed', ...combined },
+            endLineIdx: formBlock.endLineIdx,
+          };
+        }
+      }
+    }
+
+    return {
+      block: { type: 'kit_embed', ...jsCheck },
+      endLineIdx: scriptEndIdx,
+    };
+  }
+
+  if (/^<form\b/i.test(firstTrimmed)) {
+    const formBlock = collectBalancedFormBlock(lines, startIdx, tagCloseCache);
+    if (!formBlock) return null;
+    const kit = sanitizeKitEmbed(formBlock.rawHtml);
+    if (!kit) return null;
+    return {
+      block: { type: 'kit_embed', ...kit },
+      endLineIdx: formBlock.endLineIdx,
+    };
+  }
+
+  return null;
+}
+
 export function parseMarkdownBlocks(
   markdown: string,
   options?: {
@@ -1155,6 +1302,16 @@ export function parseMarkdownBlocks(
           src,
         });
         i++;
+        continue;
+      }
+    }
+
+    // Trusted Kit (ConvertKit) JS or HTML form embed
+    if (/^<(?:script|form)\b/i.test(trimmed)) {
+      const kitConsumed = tryConsumeKitEmbedBlock(lines, i, tagCloseCache);
+      if (kitConsumed) {
+        blocks.push(kitConsumed.block);
+        i = kitConsumed.endLineIdx + 1;
         continue;
       }
     }
@@ -1423,6 +1580,13 @@ function blocksToHtml(
           });
         case 'html_block':
           return sanitizeAuthorHtml(block.html);
+        case 'kit_embed': {
+          const kindLabel = block.kind === 'html' ? 'HTML Form' : 'JS Embed';
+          const subtitle =
+            block.title ||
+            (block.uid ? `Form UID: ${block.uid}` : block.scriptSrc || 'Kit Signup Form');
+          return `<figure data-kit-embed="true" data-kit-kind="${block.kind}" data-kit-uid="${escapeHtml(block.uid ?? '')}" data-kit-title="${escapeHtml(block.title ?? '')}" data-kit-src="${escapeHtml(block.scriptSrc ?? '')}" data-kit-raw="${escapeHtml(block.html)}" contenteditable="false"><span data-kit-badge="true">Kit ${kindLabel}</span><span>${escapeHtml(subtitle)}</span></figure>`;
+        }
         case 'hr':
           return '<hr />';
         case 'toc':
@@ -1802,6 +1966,12 @@ function serializeBlockNode(
       return `<video controls src="${src}" title="${title}"></video>`;
     }
     return '';
+  }
+
+  if (tag === 'figure' && el.getAttribute('data-kit-embed') === 'true') {
+    const raw = el.getAttribute('data-kit-raw') ?? '';
+    const verified = sanitizeKitEmbed(raw);
+    return verified ? verified.html : '';
   }
 
   // Preserve rich semantic/custom HTML blocks (tables, details, figures, H4-H6, styled divs, etc.)
@@ -2249,10 +2419,17 @@ export function applyRawMarkdownFormat(
 ): { nextValue: string; nextStart: number; nextEnd: number } {
   const selected = value.slice(selectionStart, selectionEnd);
 
-  if (action === 'html') {
-    const safeHtml = sanitizeAuthorHtml(
-      options?.html?.trim() || selected || '<div>\n  \n</div>'
-    );
+  if (action === 'html' || action === 'kitEmbed') {
+    const candidate = options?.html?.trim() || selected;
+    const kit = candidate ? sanitizeKitEmbed(candidate) : null;
+    const safeHtml =
+      kit?.html ??
+      (action === 'kitEmbed'
+        ? ''
+        : sanitizeAuthorHtml(candidate || '<div>\n  \n</div>'));
+    if (!safeHtml) {
+      return { nextValue: value, nextStart: selectionStart, nextEnd: selectionEnd };
+    }
     const prefix =
       selectionStart > 0 && value[selectionStart - 1] !== '\n' ? '\n\n' : '';
     const suffix =
@@ -2999,6 +3176,8 @@ export function calculateReadingStats(markdown: string): {
 } {
   const plain = markdown
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
     .replace(/\[toc\]/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/[#>*_`[\]()$-]/g, ' ')

@@ -260,6 +260,28 @@
   user-select: all;
 }
 
+.rich-editor-surface [data-kit-embed="true"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.625rem;
+  border: 1px solid #e8b4c8;
+  background-color: #fdf9fb;
+  font-size: 0.8125rem;
+  color: #2d1f3d;
+  user-select: all;
+}
+
+.rich-editor-surface [data-kit-badge="true"] {
+  font-weight: 600;
+  font-size: 0.75rem;
+  color: #2d1f3d;
+}
+
 .rich-editor-surface h4,
 .html-preview-block h4 {
   font-family: var(--font-serif);

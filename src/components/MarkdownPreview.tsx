@@ -6,6 +6,7 @@ import {
   ImageOff,
   Info,
   Lightbulb,
+  Mail,
   OctagonAlert,
 } from 'lucide-react';
 import { GitHubSettings } from '../types/blog';
@@ -187,6 +188,74 @@ const PreviewHtmlBlock: React.FC<{
       className="html-preview-block my-5 text-[15.5px] leading-[1.75] text-[#27272A]"
       dangerouslySetInnerHTML={{ __html: safeHtml }}
     />
+  );
+};
+
+const PreviewKitEmbed: React.FC<{
+  kind: 'html' | 'js';
+  uid?: string;
+  title?: string;
+  scriptSrc?: string;
+  html: string;
+}> = ({ kind, uid, title, scriptSrc, html }) => {
+  const htmlFormBody = useMemo(() => {
+    if (kind !== 'html') return '';
+    // Render the styled Kit <form> markup statically inside an isolated preview iframe
+    return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').trim();
+  }, [kind, html]);
+
+  const htmlPreviewSrcDoc = useMemo(() => {
+    if (!htmlFormBody) return '';
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:12px;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;align-items:flex-start;}form{width:100%;}</style></head><body>${htmlFormBody}</body></html>`;
+  }, [htmlFormBody]);
+
+  const jsPreviewSrcDoc = useMemo(() => {
+    if (kind !== 'js') return '';
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:12px;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}</style></head><body>${html}</body></html>`;
+  }, [kind, html]);
+
+  return (
+    <div className="my-6 overflow-hidden rounded-xl border border-[#e8b4c8]/85 bg-[#fdf9fb]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e8b4c8]/50 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-2 font-medium text-[#2d1f3d]">
+          <Mail className="h-3.5 w-3.5 shrink-0 text-[#8b5e75]" />
+          <span>{kind === 'html' ? 'Kit HTML Form Embed' : 'Kit JS Form Embed'}</span>
+          {title && (
+            <span className="truncate font-normal text-[#52525B]">· {title}</span>
+          )}
+        </div>
+        {uid && (
+          <span className="font-mono text-[11px] text-[#8b5e75]">
+            UID: {uid}
+          </span>
+        )}
+      </div>
+
+      {kind === 'html' && htmlPreviewSrcDoc ? (
+        <iframe
+          title={title || 'Kit HTML Form Preview'}
+          srcDoc={htmlPreviewSrcDoc}
+          sandbox="allow-forms allow-popups allow-popups-to-escape-sandbox"
+          className="h-[430px] w-full border-0 bg-white"
+        />
+      ) : (
+        <div className="space-y-2 bg-white p-3">
+          {scriptSrc && (
+            <p className="truncate font-mono text-[11px] text-[#71717A]">
+              Script: {scriptSrc}
+            </p>
+          )}
+          {jsPreviewSrcDoc && (
+            <iframe
+              title={title || 'Kit JS Form Preview'}
+              srcDoc={jsPreviewSrcDoc}
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+              className="h-[320px] w-full rounded-lg border border-[#E4E4E7] bg-white"
+            />
+          )}
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -651,6 +720,17 @@ function renderBlock(
           key={index}
           html={block.html}
           githubSettings={githubSettings}
+        />
+      );
+    case 'kit_embed':
+      return (
+        <PreviewKitEmbed
+          key={index}
+          kind={block.kind}
+          uid={block.uid}
+          title={block.title}
+          scriptSrc={block.scriptSrc}
+          html={block.html}
         />
       );
     case 'hr':

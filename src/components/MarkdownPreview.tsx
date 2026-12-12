@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import {
   AlertCircle,
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { GitHubSettings } from '../types/blog';
 import { resolveRepoImageUrl } from '../utils/github';
+import { sanitizeAuthorHtml } from '../utils/html';
 import {
   calculateReadingStats,
   extractPostHeadingsAndToc,
@@ -138,6 +139,57 @@ const PreviewImage: React.FC<{
   );
 };
 
+const PreviewHtmlBlock: React.FC<{
+  html: string;
+  githubSettings?: GitHubSettings;
+}> = ({ html, githubSettings }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const safeHtml = useMemo(() => sanitizeAuthorHtml(html), [html]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let cancelled = false;
+
+    const imgs = Array.from(container.querySelectorAll('img'));
+    for (const img of imgs) {
+      const rawSrc = (
+        img.getAttribute('data-repo-src') ||
+        img.getAttribute('src') ||
+        ''
+      ).trim();
+      if (!rawSrc || !isSafeUrl(rawSrc) || !isRepoAssetPath(rawSrc)) {
+        continue;
+      }
+      img.setAttribute('data-repo-src', rawSrc);
+      void resolveRepoImageUrl(rawSrc, githubSettings).then((resolved) => {
+        if (cancelled || !resolved || !img.isConnected) return;
+        img.src = resolved;
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    safeHtml,
+    githubSettings?.owner,
+    githubSettings?.repo,
+    githubSettings?.branch,
+    githubSettings?.token,
+  ]);
+
+  if (!safeHtml.trim()) return null;
+
+  return (
+    <div
+      ref={containerRef}
+      className="html-preview-block my-5 text-[15.5px] leading-[1.75] text-[#27272A]"
+      dangerouslySetInnerHTML={{ __html: safeHtml }}
+    />
+  );
+};
+
 function renderMathHtml(formula: string, displayMode: boolean): string {
   try {
     return katex.renderToString(formula, {
@@ -187,6 +239,42 @@ function renderInlineTokens(
           <span key={idx} className="underline underline-offset-4">
             {inner}
           </span>
+        );
+      case 'del':
+        return (
+          <del key={idx} className="text-[#71717A] line-through">
+            {inner}
+          </del>
+        );
+      case 'mark':
+        return (
+          <mark
+            key={idx}
+            className="rounded bg-[#FEF08A]/70 px-1 py-0.5 text-[#18181B]"
+          >
+            {inner}
+          </mark>
+        );
+      case 'sup':
+        return (
+          <sup key={idx} className="text-[0.75em]">
+            {inner}
+          </sup>
+        );
+      case 'sub':
+        return (
+          <sub key={idx} className="text-[0.75em]">
+            {inner}
+          </sub>
+        );
+      case 'kbd':
+        return (
+          <kbd
+            key={idx}
+            className="rounded border border-[#D4D4D8] bg-[#F4F4F5] px-1.5 py-0.5 font-mono text-[0.82em] text-[#18181B] shadow-[0_1px_0_#D4D4D8]"
+          >
+            {token.text}
+          </kbd>
         );
       case 'small':
         return (
@@ -557,6 +645,14 @@ function renderBlock(
           )}
         </div>
       );
+    case 'html_block':
+      return (
+        <PreviewHtmlBlock
+          key={index}
+          html={block.html}
+          githubSettings={githubSettings}
+        />
+      );
     case 'hr':
       return <hr key={index} className="my-7 border-t border-[#E4E4E7]" />;
     case 'toc':
@@ -575,11 +671,18 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   content,
   githubSettings,
 }) => {
-  const blocks = parseMarkdownBlocks(content);
-  const { headingIds, h2Items, hasTocMarker } = extractPostHeadingsAndToc(blocks);
+  const deferredContent = useDeferredValue(content);
+  const blocks = useMemo(() => parseMarkdownBlocks(deferredContent), [deferredContent]);
+  const { headingIds, h2Items, hasTocMarker } = useMemo(
+    () => extractPostHeadingsAndToc(blocks),
+    [blocks]
+  );
   const showToc = (h2Items.length >= 3 || hasTocMarker) && h2Items.length > 0;
   const { tags } = parseTagsInput(categoryTags);
-  const { words, minutes } = calculateReadingStats(content);
+  const { words, minutes } = useMemo(
+    () => calculateReadingStats(deferredContent),
+    [deferredContent]
+  );
   const resolvedSlug = slugify(slug.trim() || title.trim());
   const displayPublishedDate = publishedDate || date || 'Undated';
 

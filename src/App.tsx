@@ -117,6 +117,7 @@ export default function App() {
 
   const latestDraftRef = useRef<DraftPost>(draft);
   latestDraftRef.current = draft;
+  const saveBufferTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const suppressAutoSaveRef = useRef<boolean>(false);
   const loadedRemoteSnapshotRef = useRef<string | null>(
@@ -158,16 +159,30 @@ export default function App() {
     []
   );
 
-  // Persist active draft buffer immediately and auto-save into multi-draft storage
+  // Persist active draft buffer (debounced) and auto-save into multi-draft storage
   useEffect(() => {
-    saveDraftPost(draft);
+    if (saveBufferTimerRef.current !== null) {
+      window.clearTimeout(saveBufferTimerRef.current);
+      saveBufferTimerRef.current = null;
+    }
+    saveBufferTimerRef.current = window.setTimeout(() => {
+      saveBufferTimerRef.current = null;
+      saveDraftPost(latestDraftRef.current);
+    }, 150);
 
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
 
-    if (!shouldAutoSaveDraft(draft)) return;
+    if (!shouldAutoSaveDraft(draft)) {
+      return () => {
+        if (saveBufferTimerRef.current !== null) {
+          window.clearTimeout(saveBufferTimerRef.current);
+          saveBufferTimerRef.current = null;
+        }
+      };
+    }
 
     autoSaveTimerRef.current = window.setTimeout(() => {
       autoSaveTimerRef.current = null;
@@ -183,6 +198,10 @@ export default function App() {
     }, 350);
 
     return () => {
+      if (saveBufferTimerRef.current !== null) {
+        window.clearTimeout(saveBufferTimerRef.current);
+        saveBufferTimerRef.current = null;
+      }
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;

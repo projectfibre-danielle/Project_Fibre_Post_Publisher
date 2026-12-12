@@ -10,6 +10,7 @@ import {
   Bold,
   Code2,
   Eraser,
+  FileCode2,
   FileText,
   FolderOpen,
   Heading1,
@@ -38,6 +39,7 @@ import {
   RepoImageAsset,
   resolveRepoImageUrl,
 } from '../utils/github';
+import { sanitizeAuthorHtml, sanitizeHtmlToFragment } from '../utils/html';
 import {
   applyRawEnterReset,
   applyRawMarkdownFormat,
@@ -50,14 +52,13 @@ import {
   isSafeUrl,
   markdownToSafeHtml,
   normalizeImageInput,
-  parseIndentRem,
   PRESET_TEXT_COLORS,
   resolveVideoEmbed,
 } from '../utils/markdown';
 
 export type EditorMode = 'rich' | 'raw';
 
-type ActivePopover = 'none' | 'link' | 'color' | 'image' | 'video' | 'math';
+type ActivePopover = 'none' | 'link' | 'color' | 'image' | 'video' | 'math' | 'html';
 
 interface RichTextEditorProps {
   value: string;
@@ -68,107 +69,50 @@ interface RichTextEditorProps {
   githubSettings?: GitHubSettings;
 }
 
-const SANITIZE_ALLOWED_TAGS = new Set([
-  'p',
-  'div',
-  'br',
-  'h1',
-  'h2',
-  'h3',
-  'strong',
-  'b',
-  'em',
-  'i',
-  'u',
-  'small',
-  'ul',
-  'ol',
-  'li',
-  'blockquote',
-  'a',
-  'code',
-  'pre',
-  'hr',
-  'img',
-  'span',
-]);
-
-function sanitizePastedHtml(html: string): string {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
-
-  const cleanNode = (node: Node): Node | null => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      return document.createTextNode(node.textContent ?? '');
+function plainTextToFragment(plain: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  if (!plain) return fragment;
+  const lines = plain.replace(/\r\n/g, '\n').split('\n');
+  for (const line of lines) {
+    const p = document.createElement('p');
+    if (line.length > 0) {
+      p.textContent = line;
+    } else {
+      p.appendChild(document.createElement('br'));
     }
-    if (node.nodeType !== Node.ELEMENT_NODE) return null;
-
-    const el = node as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-
-    if (tag === 'script' || tag === 'style') {
-      return null;
-    }
-
-    if (!SANITIZE_ALLOWED_TAGS.has(tag)) {
-      const fragment = document.createDocumentFragment();
-      for (const child of Array.from(el.childNodes)) {
-        const cleaned = cleanNode(child);
-        if (cleaned) fragment.appendChild(cleaned);
-      }
-      return fragment;
-    }
-
-    const cleanEl = document.createElement(tag);
-    if (tag === 'a') {
-      const href = el.getAttribute('href') ?? '';
-      if (isSafeUrl(href)) {
-        cleanEl.setAttribute('href', href);
-      }
-    }
-    if (tag === 'img') {
-      const src =
-        el.getAttribute('data-repo-src') || el.getAttribute('src') || '';
-      const alt = el.getAttribute('alt') ?? '';
-      if (!isSafeUrl(src)) return null;
-      if (isRepoAssetPath(src)) {
-        cleanEl.setAttribute('data-repo-src', src);
-      }
-      cleanEl.setAttribute('src', src);
-      cleanEl.setAttribute('alt', alt);
-    }
-    if (tag === 'blockquote') {
-      const callout = el.getAttribute('data-callout');
-      if (callout) cleanEl.setAttribute('data-callout', callout);
-    }
-    if (tag === 'p' || tag === 'div') {
-      const pad = el.style?.paddingLeft;
-      const textIndent = el.style?.textIndent;
-      const rawAlign = (el.style?.textAlign || el.getAttribute('align') || '')
-        .trim()
-        .toLowerCase();
-      if (pad && parseIndentRem(pad) > 0) cleanEl.style.paddingLeft = pad;
-      if (textIndent && parseIndentRem(textIndent) > 0) {
-        cleanEl.style.textIndent = textIndent;
-      }
-      if (rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right') {
-        cleanEl.style.textAlign = rawAlign;
-      }
-    }
-
-    for (const child of Array.from(el.childNodes)) {
-      const cleaned = cleanNode(child);
-      if (cleaned) cleanEl.appendChild(cleaned);
-    }
-    return cleanEl;
-  };
-
-  const container = document.createElement('div');
-  for (const child of Array.from(doc.body.childNodes)) {
-    const cleaned = cleanNode(child);
-    if (cleaned) container.appendChild(cleaned);
+    fragment.appendChild(p);
   }
-  return domToMarkdown(container);
+  return fragment;
+}
+
+function insertFragmentAtRichSelection(
+  root: HTMLElement,
+  fragment: DocumentFragment
+): void {
+  const lastInserted = fragment.lastChild;
+  if (!lastInserted) return;
+
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0 && root.contains(sel.anchorNode)) {
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    range.insertNode(fragment);
+
+    if (lastInserted.isConnected) {
+      const after = document.createRange();
+      if (lastInserted.nodeType === Node.TEXT_NODE) {
+        after.setStart(lastInserted, (lastInserted.textContent ?? '').length);
+      } else {
+        after.setStartAfter(lastInserted);
+      }
+      after.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(after);
+    }
+    return;
+  }
+
+  root.appendChild(fragment);
 }
 
 function clearColorFromRichSelection(root: HTMLElement): void {
@@ -720,6 +664,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [mathMode, setMathMode] = useState<'inline' | 'block'>('inline');
   const [mathFormula, setMathFormula] = useState('');
 
+  // HTML insert popover state
+  const [htmlInput, setHtmlInput] = useState('');
+  const [htmlError, setHtmlError] = useState<string | null>(null);
+
   // Hydrate rich text surface when switching into rich mode or loading a new draft/post
   useEffect(() => {
     const syncChanged = syncVersion !== lastSyncVersionRef.current;
@@ -828,6 +776,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       label?: string;
       color?: string;
       formula?: string;
+      html?: string;
     }
   ) => {
     const textarea = rawRef.current;
@@ -896,6 +845,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           : '\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}'
       );
       openPopover('math');
+      return;
+    }
+
+    if (action === 'html') {
+      const selected = getCurrentSelectedText().trim();
+      setHtmlInput(selected);
+      setHtmlError(null);
+      openPopover('html');
       return;
     }
 
@@ -1418,17 +1375,63 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     return resolveVideoEmbed(videoUrl);
   }, [videoUrl]);
 
+  const handleInsertHtml = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sanitized = sanitizeAuthorHtml(htmlInput);
+    if (!sanitized.trim()) {
+      setHtmlError(
+        'Enter valid HTML markup (unsafe tags such as <script> or <style> are removed).'
+      );
+      return;
+    }
+    setHtmlError(null);
+
+    if (editorMode === 'raw') {
+      applyRawAction('html', { html: sanitized });
+      setActivePopover('none');
+      return;
+    }
+
+    if (richRef.current) {
+      restoreRichSelection();
+      const frag = sanitizeHtmlToFragment(sanitized, 'author');
+      if (frag.childNodes.length > 0) {
+        insertFragmentAtRichSelection(richRef.current, frag);
+        syncRichToMarkdown();
+        hydrateRepoImagesInRichEditor(richRef.current, githubSettings);
+      }
+    }
+    setActivePopover('none');
+  };
+
   const handleRichPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const root = richRef.current;
+    if (!root) return;
+
     const html = e.clipboardData.getData('text/html');
     const plain = e.clipboardData.getData('text/plain');
 
     if (html) {
       e.preventDefault();
-      const convertedMd = sanitizePastedHtml(html);
-      const safeHtml = markdownToSafeHtml(convertedMd);
-      document.execCommand('insertHTML', false, safeHtml || plain);
-      syncRichToMarkdown();
-      hydrateRepoImagesInRichEditor(richRef.current, githubSettings);
+      let fragment = sanitizeHtmlToFragment(html, 'paste');
+      if (fragment.childNodes.length === 0 && plain) {
+        fragment = plainTextToFragment(plain);
+      }
+      if (fragment.childNodes.length > 0) {
+        insertFragmentAtRichSelection(root, fragment);
+        syncRichToMarkdown();
+        hydrateRepoImagesInRichEditor(root, githubSettings);
+      }
+      return;
+    }
+
+    if (plain && (plain.length > 500 || plain.includes('\n'))) {
+      e.preventDefault();
+      const fragment = plainTextToFragment(plain);
+      if (fragment.childNodes.length > 0) {
+        insertFragmentAtRichSelection(root, fragment);
+        syncRichToMarkdown();
+      }
     }
   };
 
@@ -1793,7 +1796,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     });
   };
 
-  const stats = calculateReadingStats(value);
+  const stats = useMemo(() => calculateReadingStats(value), [value]);
   const isHexValid = isSafeHexColor(
     hexInput.trim().startsWith('#') ? hexInput.trim() : `#${hexInput.trim()}`
   );
@@ -1881,6 +1884,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       { action: 'video', label: 'Insert Video (YouTube / MP4)', icon: <Video className="h-4 w-4" />, popover: 'video' },
       { action: 'mathInline', label: 'Insert Inline Math ($...$)', icon: <Sigma className="h-4 w-4" />, popover: 'math' },
       { action: 'mathBlock', label: 'Insert Block Equation ($$...$$)', icon: <SquareFunction className="h-4 w-4" />, popover: 'math' },
+      { action: 'html', label: 'Insert HTML Markup', shortLabel: 'HTML', icon: <FileCode2 className="h-3.5 w-3.5" />, popover: 'html' },
     ],
   ];
 
@@ -2371,6 +2375,62 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8]"
               >
                 Insert Equation
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Insert HTML Markup Popover */}
+        {activePopover === 'html' && (
+          <form
+            onSubmit={handleInsertHtml}
+            className="absolute top-full left-3 z-30 mt-2 flex w-[min(480px,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl border border-[#E4E4E7] bg-white p-3.5 shadow-lg"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#18181B]">
+                Insert HTML Markup
+              </span>
+              <span className="text-[11px] text-[#71717A]">
+                Tables, details, figures, styled boxes
+              </span>
+            </div>
+
+            <textarea
+              rows={6}
+              required
+              autoFocus
+              value={htmlInput}
+              onChange={(e) => {
+                setHtmlInput(e.target.value);
+                if (htmlError) setHtmlError(null);
+              }}
+              placeholder={'<table>\n  <thead><tr><th>Column</th><th>Value</th></tr></thead>\n  <tbody><tr><td>Warp</td><td>8/2 Cotton</td></tr></tbody>\n</table>'}
+              className="w-full resize-y rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 font-mono text-xs leading-relaxed text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+            />
+
+            {htmlError && (
+              <p className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                {htmlError}
+              </p>
+            )}
+
+            <p className="text-[11px] leading-snug text-[#71717A]">
+              HTML is automatically sanitized for safety. You can also write or edit HTML directly in Raw Markdown mode.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setActivePopover('none')}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#52525B] hover:bg-[#F4F4F5]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 text-white hover:bg-[#1D4ED8]"
+              >
+                Insert HTML
               </button>
             </div>
           </form>

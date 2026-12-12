@@ -1,3 +1,31 @@
+import {
+  escapeHtml,
+  isAllowedIframeSrc,
+  isRepoAssetPath,
+  isSafeCssLength,
+  isSafeHexColor,
+  isSafeUrl,
+  normalizeColorToHex,
+  normalizeImageInput,
+  parseIndentRem,
+  sanitizeAuthorHtml,
+  sanitizeCssStyle,
+  serializeSanitizedHtmlElement,
+  unescapeHtmlEntities,
+} from './html';
+
+export {
+  isAllowedIframeSrc,
+  isRepoAssetPath,
+  isSafeCssLength,
+  isSafeHexColor,
+  isSafeUrl,
+  normalizeColorToHex,
+  normalizeImageInput,
+  parseIndentRem,
+  sanitizeAuthorHtml,
+};
+
 export type FormatAction =
   | 'bold'
   | 'italic'
@@ -20,6 +48,7 @@ export type FormatAction =
   | 'video'
   | 'mathInline'
   | 'mathBlock'
+  | 'html'
   | 'calloutNote'
   | 'calloutTip'
   | 'calloutImportant'
@@ -46,6 +75,11 @@ export interface InlineToken {
     | 'bold'
     | 'italic'
     | 'underline'
+    | 'del'
+    | 'mark'
+    | 'sup'
+    | 'sub'
+    | 'kbd'
     | 'small'
     | 'code'
     | 'link'
@@ -106,6 +140,7 @@ export type MarkdownBlock =
       textIndent?: string;
       blocks: MarkdownBlock[];
     }
+  | { type: 'html_block'; html: string }
   | { type: 'hr' }
   | { type: 'toc'; rawMarker: string };
 
@@ -193,87 +228,7 @@ export function extractPostHeadingsAndToc(blocks: MarkdownBlock[]): {
   return { headingIds, h2Items, hasTocMarker };
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function unescapeHtmlEntities(text: string): string {
-  return text
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
-
-export function isSafeUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('//')) return false;
-  if (trimmed.startsWith('/') || trimmed.startsWith('#')) {
-    return !/[\s<>"'`]/.test(trimmed);
-  }
-  if (/^\.{1,2}\//.test(trimmed)) {
-    return !/[\s<>"'`]/.test(trimmed);
-  }
-
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme !== 'http' && scheme !== 'https' && scheme !== 'mailto') {
-      return false;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      return (
-        parsed.protocol === 'http:' ||
-        parsed.protocol === 'https:' ||
-        parsed.protocol === 'mailto:'
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  // Allow relative file/asset paths from the target blog repository (e.g. "images/weave.jpg", "public/assets/hero.png")
-  return !/[\s<>"'`]/.test(trimmed);
-}
-
-export function normalizeImageInput(raw: string): string {
-  return raw.trim().replace(/\\/g, '/').replace(/ /g, '%20');
-}
-
-export function isRepoAssetPath(src: string): boolean {
-  const trimmed = src.trim();
-  if (!trimmed || !isSafeUrl(trimmed)) return false;
-  if (trimmed.startsWith('#')) return false;
-  return !/^(?:https?:|mailto:|data:|blob:)/i.test(trimmed);
-}
-
-export function isSafeHexColor(color: string): boolean {
-  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(
-    color.trim()
-  );
-}
-
-export function normalizeColorToHex(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (isSafeHexColor(trimmed)) return trimmed.toLowerCase();
-
-  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(
-    trimmed
-  );
-  if (!rgbMatch) return null;
-  const r = Math.min(255, Number(rgbMatch[1])).toString(16).padStart(2, '0');
-  const g = Math.min(255, Number(rgbMatch[2])).toString(16).padStart(2, '0');
-  const b = Math.min(255, Number(rgbMatch[3])).toString(16).padStart(2, '0');
-  return `#${r}${g}${b}`;
-}
+// URL, HTML escaping, color, and CSS length helpers imported and re-exported from ./html
 
 export function resolveVideoEmbed(
   rawUrl: string
@@ -349,21 +304,7 @@ export function resolveVideoEmbed(
   }
 }
 
-export function isAllowedIframeSrc(src: string): boolean {
-  try {
-    const parsed = new URL(src);
-    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
-    return (
-      parsed.protocol === 'https:' &&
-      ((host === 'youtube.com' && parsed.pathname.startsWith('/embed/')) ||
-        (host === 'youtube-nocookie.com' &&
-          parsed.pathname.startsWith('/embed/')) ||
-        (host === 'player.vimeo.com' && parsed.pathname.startsWith('/video/')))
-    );
-  } catch {
-    return false;
-  }
-}
+// isAllowedIframeSrc imported and re-exported from ./html
 
 export function buildVideoMarkdown(rawUrl: string, title?: string): string | null {
   const resolved = resolveVideoEmbed(rawUrl);
@@ -396,28 +337,29 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
   if (!text) return [];
   if (depth > 8) return [{ type: 'text', text }];
 
+  // Guard ultra-long single paragraphs against excessive regex backtracking
+  if (text.length > 25000) {
+    const chunks: InlineToken[] = [];
+    let pos = 0;
+    while (pos < text.length) {
+      let end = Math.min(text.length, pos + 12000);
+      if (end < text.length) {
+        const spaceIdx = text.lastIndexOf(' ', end);
+        if (spaceIdx > pos + 6000) end = spaceIdx + 1;
+      }
+      chunks.push(...parseInlineMarkdown(text.slice(pos, end), depth + 1));
+      pos = end;
+    }
+    return chunks;
+  }
+
   const tokens: InlineToken[] = [];
-  // Precedence order:
-  // 1. <br />
-  // 2. <span style="...">...</span> (color, text-decoration: underline, and/or small font-size)
-  // 3. <small>...</small>
-  // 4. <u>...</u>
-  // 5. <strong>...</strong> / <b>...</b>
-  // 6. <em>...</em> / <i>...</i>
-  // 7. ![alt](url)
-  // 8. [label](url)
-  // 9. `inline code`
-  // 10. $inline math$
-  // 11. ***bold italic*** or ___bold italic___
-  // 12. **bold**
-  // 13. _italic_ (primary italic syntax, safe against snake_case identifiers)
-  // 14. *italic* (fallback for legacy posts)
-  // 15. <img ... /> (inline HTML image tags)
   const pattern =
-    /(<br\s*\/?>|<span\s+style=["']([^"']+)["']\s*>|<small\b[^>]*>([\s\S]*?)<\/small>|<u>([\s\S]*?)<\/u>|<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)>([\s\S]*?)<\/(?:em|i)>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*))|<img\s+([^>]+?)\/?>)/gi;
+    /(<br\s*\/?>|<span\b([^>]*)>|<small\b[^>]*>([\s\S]*?)<\/small>|<u>([\s\S]*?)<\/u>|<(?:del|s|strike)\b[^>]*>([\s\S]*?)<\/(?:del|s|strike)>|<mark\b[^>]*>([\s\S]*?)<\/mark>|<sup>([\s\S]*?)<\/sup>|<sub>([\s\S]*?)<\/sub>|<kbd\b[^>]*>([\s\S]*?)<\/kbd>|<a\s+([^>]+)>([\s\S]*?)<\/a>|<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>|<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>|<code\b[^>]*>([\s\S]*?)<\/code>|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\$(?!\$)([^\n$]+?)\$|\*\*\*([^\n*]+?)\*\*\*|___([^\n_]+?)___|(?:\*\*([^\n]+?)\*\*)|(?:(?<![\w\\])_([^\n_]+?)_(?!\w))|(?:(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*))|<img\s+([^>]+?)\/?>)/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
+  let noClosingSpanAfterStart = false;
 
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
@@ -429,33 +371,46 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
     if (/^<br\s*\/?>$/i.test(full)) {
       tokens.push({ type: 'br', text: '' });
     } else if (match[2] !== undefined) {
-      const styleStr = match[2];
+      const attrStr = match[2];
+      const styleStr = getAttr(attrStr, 'style') ?? '';
       const contentStart = pattern.lastIndex;
-      const spanTagRe = /<span\b[^>]*>|<\/span>/gi;
-      spanTagRe.lastIndex = contentStart;
-      let spanDepth = 1;
       let closeStart = -1;
       let closeEnd = -1;
-      let tagMatch: RegExpExecArray | null;
 
-      while ((tagMatch = spanTagRe.exec(text)) !== null) {
-        if (tagMatch[0].toLowerCase().startsWith('</span')) {
-          spanDepth -= 1;
-          if (spanDepth === 0) {
-            closeStart = tagMatch.index;
-            closeEnd = spanTagRe.lastIndex;
-            break;
+      if (!noClosingSpanAfterStart) {
+        const spanTagRe = /<span\b[^>]*>|<\/span>/gi;
+        spanTagRe.lastIndex = contentStart;
+        let spanDepth = 1;
+        let sawAnyClose = false;
+        let tagMatch: RegExpExecArray | null;
+
+        while ((tagMatch = spanTagRe.exec(text)) !== null) {
+          if (tagMatch[0].toLowerCase().startsWith('</span')) {
+            sawAnyClose = true;
+            spanDepth -= 1;
+            if (spanDepth === 0) {
+              closeStart = tagMatch.index;
+              closeEnd = spanTagRe.lastIndex;
+              break;
+            }
+          } else {
+            spanDepth += 1;
           }
-        } else {
-          spanDepth += 1;
+        }
+        if (!sawAnyClose) {
+          noClosingSpanAfterStart = true;
         }
       }
 
-      const inner =
-        closeStart !== -1
-          ? text.slice(contentStart, closeStart)
-          : text.slice(contentStart);
-      pattern.lastIndex = closeEnd !== -1 ? closeEnd : text.length;
+      if (closeStart === -1) {
+        // Unclosed <span>: emit safely without O(N^2) scanning or deep recursion
+        tokens.push({ type: 'text', text: full });
+        lastIndex = contentStart;
+        continue;
+      }
+
+      const inner = text.slice(contentStart, closeStart);
+      pattern.lastIndex = closeEnd;
 
       const colorMatch = /color\s*:\s*([^;]+)/i.exec(styleStr);
       const rawColor = colorMatch ? normalizeColorToHex(colorMatch[1]) : null;
@@ -508,38 +463,77 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
       });
     } else if (match[5] !== undefined) {
       tokens.push({
-        type: 'bold',
+        type: 'del',
         text: match[5],
         children: parseInlineMarkdown(match[5], depth + 1),
       });
     } else if (match[6] !== undefined) {
       tokens.push({
-        type: 'italic',
+        type: 'mark',
         text: match[6],
         children: parseInlineMarkdown(match[6], depth + 1),
       });
-    } else if (match[7] !== undefined && match[8] !== undefined) {
-      const src = match[8].trim();
+    } else if (match[7] !== undefined) {
       tokens.push({
-        type: 'image',
+        type: 'sup',
         text: match[7],
-        alt: match[7],
-        src: isSafeUrl(src) ? src : '',
+        children: parseInlineMarkdown(match[7], depth + 1),
       });
-    } else if (match[9] !== undefined && match[10] !== undefined) {
-      const href = match[10].trim();
+    } else if (match[8] !== undefined) {
+      tokens.push({
+        type: 'sub',
+        text: match[8],
+        children: parseInlineMarkdown(match[8], depth + 1),
+      });
+    } else if (match[9] !== undefined) {
+      tokens.push({
+        type: 'kbd',
+        text: unescapeHtmlEntities(match[9]),
+      });
+    } else if (match[10] !== undefined && match[11] !== undefined) {
+      const href = unescapeHtmlEntities(getAttr(match[10], 'href') ?? '').trim();
       tokens.push({
         type: 'link',
-        text: match[9],
+        text: match[11],
         href: isSafeUrl(href) ? href : '#',
-        children: parseInlineMarkdown(match[9], depth + 1),
+        children: parseInlineMarkdown(match[11], depth + 1),
       });
-    } else if (match[11] !== undefined) {
-      tokens.push({ type: 'code', text: match[11] });
     } else if (match[12] !== undefined) {
-      tokens.push({ type: 'math_inline', text: match[12].trim() });
-    } else if (match[13] !== undefined || match[14] !== undefined) {
-      const inner = match[13] ?? match[14];
+      tokens.push({
+        type: 'bold',
+        text: match[12],
+        children: parseInlineMarkdown(match[12], depth + 1),
+      });
+    } else if (match[13] !== undefined) {
+      tokens.push({
+        type: 'italic',
+        text: match[13],
+        children: parseInlineMarkdown(match[13], depth + 1),
+      });
+    } else if (match[14] !== undefined) {
+      tokens.push({ type: 'code', text: unescapeHtmlEntities(match[14]) });
+    } else if (match[15] !== undefined && match[16] !== undefined) {
+      const src = match[16].trim();
+      tokens.push({
+        type: 'image',
+        text: match[15],
+        alt: match[15],
+        src: isSafeUrl(src) ? src : '',
+      });
+    } else if (match[17] !== undefined && match[18] !== undefined) {
+      const href = match[18].trim();
+      tokens.push({
+        type: 'link',
+        text: match[17],
+        href: isSafeUrl(href) ? href : '#',
+        children: parseInlineMarkdown(match[17], depth + 1),
+      });
+    } else if (match[19] !== undefined) {
+      tokens.push({ type: 'code', text: match[19] });
+    } else if (match[20] !== undefined) {
+      tokens.push({ type: 'math_inline', text: match[20].trim() });
+    } else if (match[21] !== undefined || match[22] !== undefined) {
+      const inner = match[21] ?? match[22];
       tokens.push({
         type: 'bold',
         text: inner,
@@ -551,22 +545,22 @@ export function parseInlineMarkdown(text: string, depth = 0): InlineToken[] {
           },
         ],
       });
-    } else if (match[15] !== undefined) {
+    } else if (match[23] !== undefined) {
       tokens.push({
         type: 'bold',
-        text: match[15],
-        children: parseInlineMarkdown(match[15], depth + 1),
+        text: match[23],
+        children: parseInlineMarkdown(match[23], depth + 1),
       });
-    } else if (match[16] !== undefined || match[17] !== undefined) {
-      const inner = match[16] ?? match[17];
+    } else if (match[24] !== undefined || match[25] !== undefined) {
+      const inner = match[24] ?? match[25];
       tokens.push({
         type: 'italic',
         text: inner,
         children: parseInlineMarkdown(inner, depth + 1),
       });
-    } else if (match[18] !== undefined) {
-      const src = unescapeHtmlEntities(getAttr(match[18], 'src') ?? '').trim();
-      const alt = unescapeHtmlEntities(getAttr(match[18], 'alt') ?? '');
+    } else if (match[26] !== undefined) {
+      const src = unescapeHtmlEntities(getAttr(match[26], 'src') ?? '').trim();
+      const alt = unescapeHtmlEntities(getAttr(match[26], 'alt') ?? '');
       tokens.push({
         type: 'image',
         text: alt,
@@ -598,23 +592,7 @@ function extractAlignFromTag(openTagAttrs: string): TextAlign | null {
   return null;
 }
 
-export function isSafeCssLength(value: string): boolean {
-  const trimmed = value.trim();
-  const match = /^(\d+(?:\.\d+)?)(rem|em|px)$/i.exec(trimmed);
-  if (!match) return false;
-  return Number(match[1]) > 0;
-}
-
-export function parseIndentRem(value: string): number {
-  const trimmed = value.trim();
-  const match = /^(\d+(?:\.\d+)?)(rem|em|px)$/i.exec(trimmed);
-  if (!match) return 0;
-  const num = Number(match[1]);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  const unit = match[2].toLowerCase();
-  if (unit === 'px') return Math.round((num / 16) * 100) / 100;
-  return num;
-}
+// isSafeCssLength and parseIndentRem imported and re-exported from ./html
 
 function extractBlockStylesFromTag(openTagAttrs: string): {
   align?: TextAlign;
@@ -699,16 +677,128 @@ function parseListBlock(
   return { block: { type: listType, items }, nextIdx: i };
 }
 
+const HTML_BLOCK_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'audio',
+  'blockquote',
+  'caption',
+  'center',
+  'col',
+  'colgroup',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+  'video',
+]);
+
+const VOID_OR_SINGLE_HTML_BLOCK_TAGS = new Set(['hr', 'col']);
+
+function hasExtraBlockAttrsOrStyles(attrString: string): boolean {
+  const attrsClean = attrString
+    .replace(/\bstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\balign\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .trim();
+  if (attrsClean.length > 0) return true;
+
+  const rawStyle = getAttr(attrString, 'style') ?? '';
+  if (!rawStyle.trim()) return false;
+  for (const decl of rawStyle.split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx === -1) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    if (
+      prop &&
+      prop !== 'text-align' &&
+      prop !== 'padding-left' &&
+      prop !== 'margin-left' &&
+      prop !== 'text-indent'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const MAX_HTML_LOOKAHEAD_LINES = 400;
+
+function getCloseLinesForTag(
+  lines: string[],
+  tagName: string,
+  cache?: Map<string, number[]>
+): number[] {
+  const cached = cache?.get(tagName);
+  if (cached) return cached;
+  const closeNeedle = `</${tagName}`;
+  const closeLines: number[] = [];
+  for (let k = 0; k < lines.length; k++) {
+    if (lines[k].toLowerCase().includes(closeNeedle)) {
+      closeLines.push(k);
+    }
+  }
+  cache?.set(tagName, closeLines);
+  return closeLines;
+}
+
+function hasCloseWithinWindow(
+  closeLines: number[],
+  startIdx: number,
+  maxEndIdx: number
+): boolean {
+  let lo = 0;
+  let hi = closeLines.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const val = closeLines[mid];
+    if (val < startIdx) lo = mid + 1;
+    else if (val > maxEndIdx) hi = mid - 1;
+    else return true;
+  }
+  return false;
+}
+
 function findMatchingClosingTag(
   lines: string[],
   startLineIdx: number,
   tagName: 'div' | 'p',
-  afterOpenOnStartLine: string
-): { innerMarkdown: string; endLineIdx: number } {
+  afterOpenOnStartLine: string,
+  tagCloseCache?: Map<string, number[]>
+): { innerMarkdown: string; endLineIdx: number; foundClose: boolean } {
   const openRe = new RegExp(`<${tagName}(?:\\s+[^>]*)?>`, 'gi');
   const closeRe = new RegExp(`<\\/${tagName}>`, 'gi');
 
-  // Helper to scan a single line for depth changes
   const scanLineForClose = (
     text: string,
     initialDepth: number
@@ -718,7 +808,9 @@ function findMatchingClosingTag(
     closeRe.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = openRe.exec(text)) !== null) {
-      events.push({ index: m.index, delta: 1 });
+      if (!m[0].endsWith('/>')) {
+        events.push({ index: m.index, delta: 1 });
+      }
     }
     while ((m = closeRe.exec(text)) !== null) {
       events.push({ index: m.index, delta: -1 });
@@ -735,12 +827,22 @@ function findMatchingClosingTag(
     return { nextDepth: depth, closeIndex: -1 };
   };
 
-  // Check if closed on the very same opening line
   const sameLineCheck = scanLineForClose(afterOpenOnStartLine, 1);
   if (sameLineCheck.nextDepth === 0) {
     return {
       innerMarkdown: afterOpenOnStartLine.slice(0, sameLineCheck.closeIndex).trim(),
       endLineIdx: startLineIdx,
+      foundClose: true,
+    };
+  }
+
+  const limit = Math.min(lines.length, startLineIdx + MAX_HTML_LOOKAHEAD_LINES);
+  const closeLines = getCloseLinesForTag(lines, tagName, tagCloseCache);
+  if (!hasCloseWithinWindow(closeLines, startLineIdx + 1, limit - 1)) {
+    return {
+      innerMarkdown: afterOpenOnStartLine.trim(),
+      endLineIdx: startLineIdx,
+      foundClose: false,
     };
   }
 
@@ -750,9 +852,27 @@ function findMatchingClosingTag(
     collected.push(afterOpenOnStartLine);
   }
 
+  let firstBlankOffset = -1;
   let idx = startLineIdx + 1;
-  while (idx < lines.length) {
+
+  while (idx < limit) {
     const line = lines[idx];
+    const lineTrim = line.trim();
+
+    if (lineTrim === '' && firstBlankOffset === -1) {
+      firstBlankOffset = collected.length;
+    }
+
+    // HTML <p> auto-closes if another block or <p> starts before </p>
+    if (
+      tagName === 'p' &&
+      /^<(?:p|div|h[1-6]|ul|ol|blockquote|pre|hr|table|section|details)\b/i.test(
+        lineTrim
+      )
+    ) {
+      break;
+    }
+
     const res = scanLineForClose(line, depth);
     if (res.nextDepth === 0) {
       const beforeClose = line.slice(0, res.closeIndex);
@@ -762,6 +882,7 @@ function findMatchingClosingTag(
       return {
         innerMarkdown: collected.join('\n'),
         endLineIdx: idx,
+        foundClose: true,
       };
     }
     collected.push(line);
@@ -769,19 +890,119 @@ function findMatchingClosingTag(
     idx++;
   }
 
+  // Unclosed wrapper: never swallow the rest of the document
+  if (firstBlankOffset !== -1) {
+    const bounded = collected.slice(0, firstBlankOffset);
+    return {
+      innerMarkdown: bounded.join('\n'),
+      endLineIdx: startLineIdx + bounded.length - (afterOpenOnStartLine.trim() ? 1 : 0),
+      foundClose: false,
+    };
+  }
+
   return {
-    innerMarkdown: collected.join('\n'),
-    endLineIdx: lines.length - 1,
+    innerMarkdown: afterOpenOnStartLine.trim(),
+    endLineIdx: startLineIdx,
+    foundClose: false,
   };
+}
+
+function collectBalancedHtmlBlock(
+  lines: string[],
+  startLineIdx: number,
+  tagName: string,
+  tagCloseCache: Map<string, number[]>
+): { rawHtml: string; endLineIdx: number } {
+  const firstLine = lines[startLineIdx].trim();
+  if (
+    VOID_OR_SINGLE_HTML_BLOCK_TAGS.has(tagName) ||
+    new RegExp(`<${tagName}\\b[^>]*\\/>`, 'i').test(firstLine)
+  ) {
+    return { rawHtml: lines[startLineIdx], endLineIdx: startLineIdx };
+  }
+
+  const limit = Math.min(lines.length, startLineIdx + MAX_HTML_LOOKAHEAD_LINES);
+  const closeLines = getCloseLinesForTag(lines, tagName, tagCloseCache);
+  if (!hasCloseWithinWindow(closeLines, startLineIdx, limit - 1)) {
+    return { rawHtml: lines[startLineIdx], endLineIdx: startLineIdx };
+  }
+
+  const openRe = new RegExp(`<${tagName}(?=\\s|>|$)[^>]*>`, 'gi');
+  const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'gi');
+
+  const countLineEvents = (text: string): { opens: number; closes: number } => {
+    openRe.lastIndex = 0;
+    closeRe.lastIndex = 0;
+    let opens = 0;
+    let closes = 0;
+    let m: RegExpExecArray | null;
+    while ((m = openRe.exec(text)) !== null) {
+      if (!m[0].endsWith('/>')) opens += 1;
+    }
+    while (closeRe.exec(text) !== null) {
+      closes += 1;
+    }
+    return { opens, closes };
+  };
+
+  let depth = 0;
+  let firstBlankLineIdx = -1;
+  const collected: string[] = [];
+
+  for (let idx = startLineIdx; idx < limit; idx++) {
+    const line = lines[idx];
+    const lineTrim = line.trim();
+
+    if (idx > startLineIdx && lineTrim === '' && firstBlankLineIdx === -1) {
+      firstBlankLineIdx = idx;
+    }
+
+    if (
+      idx > startLineIdx &&
+      tagName === 'p' &&
+      /^<(?:p|div|h[1-6]|ul|ol|blockquote|pre|hr|table|section|details)\b/i.test(
+        lineTrim
+      )
+    ) {
+      break;
+    }
+
+    collected.push(line);
+    const { opens, closes } = countLineEvents(line);
+    depth += opens - closes;
+
+    if (depth <= 0) {
+      return { rawHtml: collected.join('\n'), endLineIdx: idx };
+    }
+  }
+
+  if (firstBlankLineIdx !== -1) {
+    return {
+      rawHtml: lines.slice(startLineIdx, firstBlankLineIdx).join('\n'),
+      endLineIdx: firstBlankLineIdx - 1,
+    };
+  }
+
+  return { rawHtml: lines[startLineIdx], endLineIdx: startLineIdx };
 }
 
 export function parseMarkdownBlocks(
   markdown: string,
-  options?: { singleLineParagraphs?: boolean }
+  options?: {
+    singleLineParagraphs?: boolean;
+  },
+  depth = 0
 ): MarkdownBlock[] {
+  if (!markdown || depth > 16) {
+    return markdown.trim()
+      ? [{ type: 'paragraph', tokens: [{ type: 'text', text: markdown.trim() }] }]
+      : [];
+  }
+
   const normalized = markdown.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const blocks: MarkdownBlock[] = [];
+  const tagCloseCache = new Map<string, number[]>();
   let i = 0;
 
   while (i < lines.length) {
@@ -793,8 +1014,29 @@ export function parseMarkdownBlocks(
       continue;
     }
 
+    // Table of Contents marker ([toc] or <!-- toc -->)
+    if (/^(?:\[toc\]|<!--\s*toc\s*-->)$/i.test(trimmed)) {
+      blocks.push({ type: 'toc', rawMarker: trimmed });
+      i++;
+      continue;
+    }
+
+    // Ignore HTML comments (<!-- ... -->)
+    if (trimmed.startsWith('<!--')) {
+      if (trimmed.includes('-->')) {
+        i++;
+        continue;
+      }
+      const commentLimit = Math.min(lines.length, i + 100);
+      while (i < commentLimit && !lines[i].includes('-->')) {
+        i++;
+      }
+      if (i < lines.length) i++;
+      continue;
+    }
+
     // Ignore stray unmatched closing wrapper tags
-    if (/^<\/(?:div|p)>$/i.test(trimmed)) {
+    if (/^<\/[a-z][a-z0-9-]*>$/i.test(trimmed)) {
       i++;
       continue;
     }
@@ -844,9 +1086,10 @@ export function parseMarkdownBlocks(
       continue;
     }
 
-    // Styled wrapper <div style="text-align: ...; padding-left: ..."> or <p align="...">
+    // Styled alignment/indent wrapper <div style="text-align: ..."> or <p align="...">
+    // Skip to general HTML block parser if it carries custom classes, ids, or extra CSS
     const styledOpenMatch = /^<(div|p)\s+([^>]+)>(.*)$/i.exec(trimmed);
-    if (styledOpenMatch) {
+    if (styledOpenMatch && !hasExtraBlockAttrsOrStyles(styledOpenMatch[2])) {
       const tagName = styledOpenMatch[1].toLowerCase() as 'div' | 'p';
       const styles = extractBlockStylesFromTag(styledOpenMatch[2]);
       if (styles.align || styles.paddingLeft || styles.textIndent) {
@@ -854,9 +1097,14 @@ export function parseMarkdownBlocks(
           lines,
           i,
           tagName,
-          styledOpenMatch[3] ?? ''
+          styledOpenMatch[3] ?? '',
+          tagCloseCache
         );
-        const innerBlocks = parseMarkdownBlocks(innerMarkdown, options);
+        const innerBlocks = parseMarkdownBlocks(
+          innerMarkdown,
+          options,
+          depth + 1
+        );
         if (innerBlocks.length > 0) {
           blocks.push({
             type: 'aligned',
@@ -883,12 +1131,12 @@ export function parseMarkdownBlocks(
       }
     }
 
-    // HTML5 video embed
+    // HTML5 single-line video embed
     const videoMatch = /^<video\s+([^>]+)>(?:<\/video>)?$/i.exec(trimmed);
     if (videoMatch) {
       const src = getAttr(videoMatch[1], 'src') ?? '';
       const title = getAttr(videoMatch[1], 'title') ?? 'Embedded video';
-      if (isSafeUrl(src)) {
+      if (src && isSafeUrl(src)) {
         blocks.push({ type: 'video', kind: 'video', src, title });
         i++;
         continue;
@@ -911,6 +1159,26 @@ export function parseMarkdownBlocks(
       }
     }
 
+    // General HTML block (<table>, <details>, <figure>, <section>, <h4>-<h6>, custom <div>/<p>, etc.)
+    const htmlOpenMatch = /^<([a-z][a-z0-9-]*)(?=[\s>/]|$)/i.exec(trimmed);
+    if (htmlOpenMatch) {
+      const tagName = htmlOpenMatch[1].toLowerCase();
+      if (HTML_BLOCK_TAGS.has(tagName)) {
+        const { rawHtml, endLineIdx } = collectBalancedHtmlBlock(
+          lines,
+          i,
+          tagName,
+          tagCloseCache
+        );
+        const safeHtml = sanitizeAuthorHtml(rawHtml);
+        if (safeHtml.trim()) {
+          blocks.push({ type: 'html_block', html: safeHtml });
+        }
+        i = endLineIdx + 1;
+        continue;
+      }
+    }
+
     // Standalone image block ![alt](url)
     const imageBlockMatch = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(trimmed);
     if (imageBlockMatch) {
@@ -924,13 +1192,6 @@ export function parseMarkdownBlocks(
         i++;
         continue;
       }
-    }
-
-    // Table of Contents marker ([toc] or <!-- toc -->)
-    if (/^(?:\[toc\]|<!--\s*toc\s*-->)$/i.test(trimmed)) {
-      blocks.push({ type: 'toc', rawMarker: trimmed });
-      i++;
-      continue;
     }
 
     // Horizontal rule
@@ -971,9 +1232,11 @@ export function parseMarkdownBlocks(
           ...(remainder ? [remainder] : []),
           ...rawQuoteLines.slice(1),
         ];
-        const innerBlocks = parseMarkdownBlocks(bodyLines.join('\n'), {
-          singleLineParagraphs: true,
-        });
+        const innerBlocks = parseMarkdownBlocks(
+          bodyLines.join('\n'),
+          { singleLineParagraphs: true },
+          depth + 1
+        );
         blocks.push({
           type: 'callout',
           kind,
@@ -985,9 +1248,11 @@ export function parseMarkdownBlocks(
         continue;
       }
 
-      const innerBlocks = parseMarkdownBlocks(rawQuoteLines.join('\n'), {
-        singleLineParagraphs: true,
-      });
+      const innerBlocks = parseMarkdownBlocks(
+        rawQuoteLines.join('\n'),
+        { singleLineParagraphs: true },
+        depth + 1
+      );
       if (innerBlocks.length > 0) {
         blocks.push({ type: 'blockquote', blocks: innerBlocks });
       }
@@ -1007,7 +1272,7 @@ export function parseMarkdownBlocks(
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<img\s+[^>]+?\/?>$|<iframe\s|<video\s|<(?:div|p)\s+[^>]+>|<\/(?:div|p)>$|\[toc\]$|<!--\s*toc\s*-->$|-{3,}$|\*{3,}$)/i.test(
+      !/^(#{1,3}\s+|>\s?|[-*+]\s+|\d+\.\s+|```|\$\$|!\[[^\]]*\]\([^)\s]+\)$|<img\s+[^>]+?\/?>$|<iframe\s|<video\s|<\/?[a-z][a-z0-9-]*(?:\s|>|\/?>|$)|\[toc\]$|<!--|-{3,}$|\*{3,}$)/i.test(
         lines[i].trim()
       )
     ) {
@@ -1020,6 +1285,13 @@ export function parseMarkdownBlocks(
         type: 'paragraph',
         tokens: parseInlineMarkdown(paraLines.join(' ')),
       });
+    } else if (i < lines.length && lines[i].trim() !== '') {
+      // Fallback advance if an unhandled line matched the lookahead guard
+      blocks.push({
+        type: 'paragraph',
+        tokens: parseInlineMarkdown(lines[i].trim()),
+      });
+      i++;
     }
   }
 
@@ -1038,6 +1310,16 @@ function inlineTokensToHtml(tokens: InlineToken[]): string {
           return `<em>${innerHtml}</em>`;
         case 'underline':
           return `<u>${innerHtml}</u>`;
+        case 'del':
+          return `<del>${innerHtml}</del>`;
+        case 'mark':
+          return `<mark>${innerHtml}</mark>`;
+        case 'sup':
+          return `<sup>${innerHtml}</sup>`;
+        case 'sub':
+          return `<sub>${innerHtml}</sub>`;
+        case 'kbd':
+          return `<kbd>${safe}</kbd>`;
         case 'small':
           return `<small>${innerHtml}</small>`;
         case 'code':
@@ -1139,6 +1421,8 @@ function blocksToHtml(
             paddingLeft: block.paddingLeft ?? styleCtx?.paddingLeft,
             textIndent: block.textIndent ?? styleCtx?.textIndent,
           });
+        case 'html_block':
+          return sanitizeAuthorHtml(block.html);
         case 'hr':
           return '<hr />';
         case 'toc':
@@ -1154,7 +1438,10 @@ export function markdownToSafeHtml(markdown: string): string {
   return blocksToHtml(blocks);
 }
 
-function serializeInlineNode(node: Node, isLastChild = false): string {
+function serializeInlineNode(node: Node, isLastChild = false, depth = 0): string {
+  if (depth > 48) {
+    return (node.textContent ?? '').replace(/\u200B/g, '').replace(/\u00A0/g, ' ');
+  }
   if (node.nodeType === Node.TEXT_NODE) {
     return (node.textContent ?? '').replace(/\u200B/g, '').replace(/\u00A0/g, ' ');
   }
@@ -1176,10 +1463,32 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
 
   const children = Array.from(el.childNodes);
   const inner = children
-    .map((child, idx) => serializeInlineNode(child, idx === children.length - 1))
+    .map((child, idx) => serializeInlineNode(child, idx === children.length - 1, depth + 1))
     .join('');
 
   switch (tag) {
+    case 'del':
+    case 's':
+    case 'strike': {
+      const trimmed = inner.trim();
+      return trimmed ? `<del>${trimmed}</del>` : '';
+    }
+    case 'mark': {
+      const trimmed = inner.trim();
+      return trimmed ? `<mark>${trimmed}</mark>` : '';
+    }
+    case 'sup': {
+      const trimmed = inner.trim();
+      return trimmed ? `<sup>${trimmed}</sup>` : '';
+    }
+    case 'sub': {
+      const trimmed = inner.trim();
+      return trimmed ? `<sub>${trimmed}</sub>` : '';
+    }
+    case 'kbd': {
+      const trimmed = inner.trim();
+      return trimmed ? `<kbd>${trimmed}</kbd>` : '';
+    }
     case 'strong':
     case 'b':
     case 'em':
@@ -1210,8 +1519,15 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
         (el.style?.fontSize ? isSmallFontSizeCss(el.style.fontSize) : false);
       const rawColor = el.style?.color || el.getAttribute('color') || '';
       const hex = rawColor ? normalizeColorToHex(rawColor) : null;
+      const bgColor = el.style?.backgroundColor?.trim() || '';
+      const hasBgHighlight =
+        Boolean(bgColor) &&
+        bgColor !== 'transparent' &&
+        bgColor !== 'inherit' &&
+        bgColor !== 'rgba(0, 0, 0, 0)' &&
+        bgColor !== 'rgb(255, 255, 255)';
 
-      if (!isBold && !isItalic && !isUnderline && !isSmall && !hex) {
+      if (!isBold && !isItalic && !isUnderline && !isSmall && !hex && !hasBgHighlight) {
         return inner;
       }
 
@@ -1225,7 +1541,15 @@ function serializeInlineNode(node: Node, isLastChild = false): string {
       if (isBold) {
         output = `**${output}**`;
       }
-      if (hex && isUnderline) {
+      if (hasBgHighlight) {
+        const safeSpanStyle = sanitizeCssStyle(
+          `${hex ? `color: ${hex}; ` : ''}${isUnderline ? 'text-decoration: underline; ' : ''}background-color: ${bgColor}`,
+          'author'
+        );
+        if (safeSpanStyle) {
+          output = `<span style="${safeSpanStyle}">${output}</span>`;
+        }
+      } else if (hex && isUnderline) {
         output = `<span style="color: ${hex}; text-decoration: underline;">${output}</span>`;
       } else if (isUnderline) {
         output = `<span style="text-decoration: underline;">${output}</span>`;
@@ -1397,7 +1721,58 @@ function serializeListNode(listEl: HTMLElement, depth = 0): string {
   return lines.join('\n');
 }
 
-function serializeBlockNode(node: Node, insideBlockquote = false): string {
+const RAW_HTML_STRUCTURE_TAGS = new Set([
+  'table',
+  'details',
+  'figure',
+  'section',
+  'article',
+  'aside',
+  'header',
+  'footer',
+  'nav',
+  'dl',
+  'address',
+  'audio',
+  'video',
+  'h4',
+  'h5',
+  'h6',
+]);
+
+function hasCustomHtmlAttributes(el: HTMLElement): boolean {
+  if (el.hasAttribute('class') || el.hasAttribute('id') || el.hasAttribute('role')) {
+    return true;
+  }
+  const styleRaw = el.getAttribute('style') ?? '';
+  if (styleRaw.trim()) {
+    for (const decl of styleRaw.split(';')) {
+      const colonIdx = decl.indexOf(':');
+      if (colonIdx === -1) continue;
+      const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+      if (
+        prop &&
+        prop !== 'text-align' &&
+        prop !== 'padding-left' &&
+        prop !== 'margin-left' &&
+        prop !== 'text-indent' &&
+        prop !== 'color'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function serializeBlockNode(
+  node: Node,
+  insideBlockquote = false,
+  depth = 0
+): string {
+  if (depth > 64) {
+    return (node.textContent ?? '').replace(/\u00A0/g, ' ').trim();
+  }
   if (node.nodeType === Node.TEXT_NODE) {
     return (node.textContent ?? '').replace(/\u00A0/g, ' ').trim();
   }
@@ -1427,6 +1802,11 @@ function serializeBlockNode(node: Node, insideBlockquote = false): string {
       return `<video controls src="${src}" title="${title}"></video>`;
     }
     return '';
+  }
+
+  // Preserve rich semantic/custom HTML blocks (tables, details, figures, H4-H6, styled divs, etc.)
+  if (RAW_HTML_STRUCTURE_TAGS.has(tag) || hasCustomHtmlAttributes(el)) {
+    return serializeSanitizedHtmlElement(el);
   }
 
   const align = getElementAlign(el);
@@ -1462,7 +1842,7 @@ function serializeBlockNode(node: Node, insideBlockquote = false): string {
         : null;
 
     const childBlocks = Array.from(el.childNodes)
-      .map((child) => serializeBlockNode(child, true))
+      .map((child) => serializeBlockNode(child, true, depth + 1))
       .filter(Boolean)
       .join('\n');
     const children = Array.from(el.childNodes);
@@ -1502,17 +1882,26 @@ function serializeBlockNode(node: Node, insideBlockquote = false): string {
         'h1',
         'h2',
         'h3',
+        'h4',
+        'h5',
+        'h6',
         'ul',
         'ol',
         'blockquote',
         'pre',
         'hr',
         'figure',
+        'table',
+        'details',
+        'section',
+        'article',
+        'aside',
+        'dl',
       ].includes(child.tagName.toLowerCase())
     );
     if (hasNestedBlocks) {
       const inner = Array.from(el.childNodes)
-        .map((child) => serializeBlockNode(child, insideBlockquote))
+        .map((child) => serializeBlockNode(child, insideBlockquote, depth + 1))
         .filter(Boolean)
         .join('\n\n');
       return wrapStyledMarkdown(blockStyles, inner, insideBlockquote);
@@ -1544,6 +1933,35 @@ export function domToMarkdown(root: HTMLElement): string {
     inlineBuffer = '';
   };
 
+  const blockTags = new Set([
+    'p',
+    'div',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'ul',
+    'ol',
+    'blockquote',
+    'pre',
+    'hr',
+    'figure',
+    'table',
+    'details',
+    'section',
+    'article',
+    'aside',
+    'header',
+    'footer',
+    'nav',
+    'dl',
+    'address',
+    'audio',
+    'video',
+  ]);
+
   for (const child of Array.from(root.childNodes)) {
     if (child.nodeType === Node.TEXT_NODE) {
       inlineBuffer += (child.textContent ?? '')
@@ -1554,23 +1972,9 @@ export function domToMarkdown(root: HTMLElement): string {
 
     if (child.nodeType === Node.ELEMENT_NODE) {
       const tag = (child as HTMLElement).tagName.toLowerCase();
-      const isBlock = [
-        'p',
-        'div',
-        'h1',
-        'h2',
-        'h3',
-        'ul',
-        'ol',
-        'blockquote',
-        'pre',
-        'hr',
-        'figure',
-      ].includes(tag);
-
-      if (isBlock) {
+      if (blockTags.has(tag)) {
         flushInlineBuffer();
-        const serialized = serializeBlockNode(child, false);
+        const serialized = serializeBlockNode(child, false, 0);
         if (serialized) blocks.push(serialized);
       } else {
         inlineBuffer += serializeInlineNode(child, false);
@@ -1840,9 +2244,28 @@ export function applyRawMarkdownFormat(
     label?: string;
     color?: string;
     formula?: string;
+    html?: string;
   }
 ): { nextValue: string; nextStart: number; nextEnd: number } {
   const selected = value.slice(selectionStart, selectionEnd);
+
+  if (action === 'html') {
+    const safeHtml = sanitizeAuthorHtml(
+      options?.html?.trim() || selected || '<div>\n  \n</div>'
+    );
+    const prefix =
+      selectionStart > 0 && value[selectionStart - 1] !== '\n' ? '\n\n' : '';
+    const suffix =
+      selectionEnd < value.length && value[selectionEnd] !== '\n' ? '\n\n' : '';
+    const inserted = `${prefix}${safeHtml}${suffix}`;
+    const nextValue =
+      value.slice(0, selectionStart) + inserted + value.slice(selectionEnd);
+    return {
+      nextValue,
+      nextStart: selectionStart + prefix.length,
+      nextEnd: selectionStart + prefix.length + safeHtml.length,
+    };
+  }
 
   if (action === 'bold') {
     const inner = selected || 'bold text';

@@ -1403,6 +1403,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         displayMode: mathMode === 'block',
         throwOnError: false,
         strict: false,
+        trust: false,
       });
     } catch {
       return '';

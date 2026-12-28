@@ -62,7 +62,8 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-3">
-          {status.commitUrl && (
+          {status.commitUrl &&
+            /^https:\/\/(?:www\.)?github\.com\//i.test(status.commitUrl) && (
             <a
               href={status.commitUrl}
               target="_blank"

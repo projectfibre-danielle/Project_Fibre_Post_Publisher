@@ -265,6 +265,7 @@ function renderMathHtml(formula: string, displayMode: boolean): string {
       displayMode,
       throwOnError: false,
       strict: false,
+      trust: false,
     });
   } catch {
     return formula;

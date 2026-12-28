@@ -18,6 +18,7 @@ export function unescapeHtmlEntities(text: string): string {
 export function isSafeUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
   if (trimmed.startsWith('//')) return false;
   if (trimmed.startsWith('/') || trimmed.startsWith('#')) {
     return !/[\s<>"'`]/.test(trimmed);
@@ -568,7 +569,14 @@ function copySafeAttributes(
 
   for (const attr of Array.from(sourceEl.attributes)) {
     const name = attr.name.toLowerCase();
-    if (name === 'style' || name === 'src' || name === 'href' || name === 'poster') {
+    if (
+      name === 'style' ||
+      name === 'src' ||
+      name === 'href' ||
+      name === 'poster' ||
+      name === 'target' ||
+      name === 'rel'
+    ) {
       continue;
     }
     if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
@@ -752,6 +760,10 @@ export function serializeSanitizedHtmlElement(rootEl: HTMLElement): string {
       const href = (el.getAttribute('href') ?? '').trim();
       if (href && isSafeUrl(href)) {
         attrs.push(`href="${escapeHtml(href)}"`);
+        if (el.getAttribute('target')?.trim() === '_blank') {
+          attrs.push('target="_blank"');
+          attrs.push('rel="noopener noreferrer"');
+        }
       }
     } else if (tag === 'iframe') {
       const src = (el.getAttribute('src') ?? '').trim();
@@ -777,6 +789,8 @@ export function serializeSanitizedHtmlElement(rootEl: HTMLElement): string {
         name === 'src' ||
         name === 'href' ||
         name === 'alt' ||
+        name === 'target' ||
+        name === 'rel' ||
         name === 'data-repo-src' ||
         name === 'data-resolved-key' ||
         name === 'contenteditable'
@@ -829,7 +843,7 @@ function matchesAllowedHostSuffix(
 
 export function isAllowedKitScriptSrc(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed || /[\s<>"'`]/.test(trimmed)) return false;
+  if (!trimmed || /[\u0000-\u001F\u007F\s<>"'`]/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
@@ -847,7 +861,7 @@ export function isAllowedKitScriptSrc(rawUrl: string): boolean {
 
 export function isAllowedKitFormAction(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed || /[\s<>"'`]/.test(trimmed)) return false;
+  if (!trimmed || /[\u0000-\u001F\u007F\s<>"'`]/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
@@ -866,7 +880,7 @@ export function isAllowedKitFormAction(rawUrl: string): boolean {
 
 function isAllowedKitAssetUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return false;
   if (/^data:image\/svg\+xml/i.test(trimmed)) {
     if (/[<>`"]/.test(trimmed)) return false;
     // Allow inline SVG badge icons as long as they contain no scripts or event handlers
@@ -1275,6 +1289,21 @@ export function sanitizeKitEmbed(rawHtml: string): KitEmbedResult | null {
               } catch {
                 // Drop invalid JSON options
               }
+              continue;
+            }
+            if (name === 'target') {
+              if (
+                (curTag === 'a' || curTag === 'form') &&
+                attr.value.trim() === '_blank'
+              ) {
+                attrs.push('target="_blank"');
+                if (curTag === 'a') {
+                  attrs.push('rel="noopener noreferrer"');
+                }
+              }
+              continue;
+            }
+            if (name === 'rel') {
               continue;
             }
             if (

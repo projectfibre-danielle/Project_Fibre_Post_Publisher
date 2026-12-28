@@ -313,7 +313,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
             <p className="text-[12px] leading-relaxed text-[#71717A]">
-              Unpublished drafts sync to the separate <span className="font-mono text-[#3F3F46]">{form.draftsBranch || 'drafts'}</span> branch (auto-created if missing) so your <span className="font-mono text-[#3F3F46]">{form.branch || 'main'}</span> blog stays untouched until you publish.
+              Unpublished drafts sync to the separate <span className="font-mono text-[#3F3F46]">{form.draftsBranch || 'drafts'}</span> branch (auto-created if missing) so your <span className="font-mono text-[#3F3F46]">{form.branch || 'main'}</span> blog stays untouched until you publish. Note: if your target repo is <span className="font-medium text-[#3F3F46]">public</span> on GitHub, the <span className="font-mono text-[#3F3F46]">{form.draftsBranch || 'drafts'}</span> branch is also publicly readable without a key.
             </p>
 
             {/* Fine-grained PAT */}

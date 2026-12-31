@@ -349,21 +349,17 @@ export async function publishPostToGitHub(
       draft.publishedDate ||
       draft.date ||
       todayDate
-    : draft.date || todayDate;
+    : todayDate;
 
   let resolvedUpdatedDate: string | undefined;
   if (wasUpdate) {
-    if (draft.setUpdatedDate === true) {
-      resolvedUpdatedDate = draft.updatedDate?.trim() || todayDate;
-    } else if (draft.setUpdatedDate === false) {
+    if (draft.setUpdatedDate === false) {
       resolvedUpdatedDate = undefined;
-    } else if (draft.updatedDate?.trim()) {
-      resolvedUpdatedDate = draft.updatedDate.trim();
-    } else if (existingPost?.updatedDate) {
-      resolvedUpdatedDate = existingPost.updatedDate;
+    } else {
+      resolvedUpdatedDate = todayDate;
     }
-  } else if (draft.setUpdatedDate && draft.updatedDate?.trim()) {
-    resolvedUpdatedDate = draft.updatedDate.trim();
+  } else if (draft.setUpdatedDate) {
+    resolvedUpdatedDate = todayDate;
   }
 
   const baseRecord: Record<string, unknown> = {

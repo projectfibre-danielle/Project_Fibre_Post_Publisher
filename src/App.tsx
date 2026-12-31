@@ -699,7 +699,8 @@ export default function App() {
         } else {
           const updatedDrafts = markSavedDraftPublished(
             targetDraft.activeDraftId,
-            savedPost.id
+            savedPost.id,
+            savedPost.publishedDate || savedPost.date
           );
           setSavedDrafts(updatedDrafts);
           const publishedItem = updatedDrafts.find(
@@ -753,8 +754,8 @@ export default function App() {
           ? `Updated "${savedPost.title}"`
           : `Published "${savedPost.title}"`,
         message: wasUpdate
-          ? `Committed "Update post: ${savedPost.title}" to ${settings.branch} (kept publishedDate ${savedPost.publishedDate || savedPost.date} & slug ${savedPost.slug})`
-          : `Committed "Publish post: ${savedPost.title}" to ${settings.branch}`,
+          ? `Committed "Update post: ${savedPost.title}" to ${settings.branch} (publishedDate ${savedPost.publishedDate || savedPost.date}${savedPost.updatedDate ? ` · updatedDate ${savedPost.updatedDate}` : ''} · slug ${savedPost.slug})`
+          : `Committed "Publish post: ${savedPost.title}" to ${settings.branch} (publishedDate ${savedPost.publishedDate || savedPost.date})`,
         commitSha: result.commitSha,
         commitUrl: result.commitUrl,
       });
@@ -1083,28 +1084,26 @@ export default function App() {
                         htmlFor="post-date-input"
                         className="mb-1 block text-xs font-medium text-[#52525B]"
                       >
-                        {draft.editingId ? 'Published Date (locked)' : 'Published Date'}
+                        {draft.editingId
+                          ? 'Published Date (locked)'
+                          : 'Published Date (set on push)'}
                       </label>
                       <input
                         id="post-date-input"
                         type="date"
-                        readOnly={Boolean(draft.editingId)}
-                        disabled={Boolean(draft.editingId)}
-                        value={draft.editingId ? draft.publishedDate || draft.date : draft.date}
-                        onChange={(e) => {
-                          if (draft.editingId) return;
-                          updateDraft((prev) => ({ ...prev, date: e.target.value }));
-                        }}
+                        readOnly
+                        disabled
+                        value={
+                          draft.editingId
+                            ? draft.publishedDate || draft.date
+                            : getTodayDateString()
+                        }
                         title={
                           draft.editingId
                             ? 'Original publishedDate is preserved when updating an already-published post.'
-                            : undefined
+                            : 'Automatically set to the date this post is pushed to GitHub.'
                         }
-                        className={`w-full rounded-lg border border-[#E4E4E7] px-3 py-1.5 text-sm tabular-nums focus:outline-none ${
-                          draft.editingId
-                            ? 'cursor-not-allowed bg-[#F4F4F5] text-[#52525B]'
-                            : 'bg-[#FAFAFA] text-[#18181B] focus:border-[#2563EB] focus:bg-white'
-                        }`}
+                        className="w-full cursor-not-allowed rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] px-3 py-1.5 text-sm text-[#52525B] tabular-nums focus:outline-none"
                       />
                     </div>
 
@@ -1181,33 +1180,27 @@ export default function App() {
                             updateDraft((prev) => ({
                               ...prev,
                               setUpdatedDate: checked,
-                              updatedDate:
-                                checked && !prev.updatedDate
-                                  ? getTodayDateString()
-                                  : prev.updatedDate,
+                              updatedDate: checked ? getTodayDateString() : '',
                             }));
                           }}
                           className="h-3.5 w-3.5 rounded border-[#D4D4D8] text-[#2563EB] focus:ring-[#2563EB]"
                         />
-                        <span>Set updatedDate on publish</span>
+                        <span>Set updatedDate on push (keeps original publishedDate)</span>
                       </label>
 
                       {draft.setUpdatedDate ? (
                         <div className="flex items-center gap-2">
                           <label htmlFor="post-updated-date-input" className="sr-only">
-                            Updated Date
+                            Updated Date (set on push)
                           </label>
                           <input
                             id="post-updated-date-input"
                             type="date"
-                            value={draft.updatedDate || getTodayDateString()}
-                            onChange={(e) =>
-                              updateDraft((prev) => ({
-                                ...prev,
-                                updatedDate: e.target.value,
-                              }))
-                            }
-                            className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs text-[#18181B] tabular-nums focus:border-[#2563EB] focus:outline-none"
+                            readOnly
+                            disabled
+                            value={getTodayDateString()}
+                            title="Automatically set to the date this update is pushed to GitHub."
+                            className="cursor-not-allowed rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] px-2.5 py-1 text-xs text-[#52525B] tabular-nums focus:outline-none"
                           />
                         </div>
                       ) : (
@@ -1272,11 +1265,13 @@ export default function App() {
               <MarkdownPreview
                 title={draft.title}
                 slug={draft.slug}
-                date={draft.date}
-                publishedDate={draft.publishedDate}
+                date={draft.editingId ? draft.date : getTodayDateString()}
+                publishedDate={
+                  draft.editingId ? draft.publishedDate : getTodayDateString()
+                }
                 updatedDate={
                   draft.editingId && draft.setUpdatedDate
-                    ? draft.updatedDate || getTodayDateString()
+                    ? getTodayDateString()
                     : undefined
                 }
                 categoryTags={draft.categoryTags}

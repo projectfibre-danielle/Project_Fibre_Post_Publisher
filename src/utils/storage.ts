@@ -269,7 +269,8 @@ export function deleteSavedDraftById(draftId: string): SavedDraft[] {
 
 export function markSavedDraftPublished(
   draftId: string,
-  publishedPostId: string
+  publishedPostId: string,
+  publishDate?: string
 ): SavedDraft[] {
   const existing = loadSavedDrafts();
   const nowIso = new Date().toISOString();
@@ -278,6 +279,12 @@ export function markSavedDraftPublished(
       ? {
           ...item,
           editingId: publishedPostId,
+          ...(publishDate
+            ? {
+                date: publishDate,
+                publishedDate: publishDate,
+              }
+            : {}),
           publishedAt: nowIso,
         }
       : item
